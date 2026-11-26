@@ -26,6 +26,7 @@
 #include "d012_update_rules.hpp"
 #include "d012_versus_rules.hpp"
 #include "d012_voice_scenes.hpp"
+#include "d012_where.hpp"
 #include "model.hpp"
 #include "names.hpp"
 #include "psp_iso.hpp"
@@ -1422,6 +1423,94 @@ void test_relay_status() {
            "relay status: a short answer is not taken");
 }
 
+// The battle relay's WHERE query and answer (d012_battle_relay.hpp).
+void test_relay_where() {
+    namespace relay = d012::net::relay;
+    const std::string query = relay::where_query(0x01020304u, "0123456789abcdef-std");
+    expect(query.size() >= relay::kWhereAnswer, "relay where: a query is at least as long as its answer");
+    expect(query.compare(0, 4, "D0NL") == 0 && static_cast<std::uint8_t>(query[4]) == relay::kWhere,
+           "relay where: a query is a WHERE packet");
+    expect(static_cast<std::uint8_t>(query[relay::kHead + 4u]) == 20u &&
+               query.compare(relay::kWhereQuery, 20u, "0123456789abcdef-std") == 0,
+           "relay where: the query carries the version tag");
+    relay::Where where;
+    where.online = 9u;
+    where.menus = 1u;
+    where.lobbies[0] = 2u;
+    where.lobbies[15] = 300u;
+    where.group_battle = 3u;
+    where.duels = 2u;
+    where.party_battles = 4u;
+    where.communications = 1u;
+    const std::string answer = relay::where_answer(0x01020304u, where);
+    const auto *bytes = reinterpret_cast<const std::uint8_t *>(answer.data());
+    relay::Where back;
+    expect(answer.size() == relay::kWhereAnswer && relay::read_where_answer(bytes, answer.size(), 0x01020304u, back) &&
+               back == where,
+           "relay where: an answer reads back");
+    expect(!relay::read_where_answer(bytes, answer.size(), 0x01020305u, back),
+           "relay where: an answer to another query is not taken");
+    expect(!relay::read_where_answer(bytes, answer.size() - 1u, 0x01020304u, back),
+           "relay where: a short answer is not taken");
+    const std::string status = relay::status_query(0x01020304u, "x");
+    expect(!relay::read_where_answer(reinterpret_cast<const std::uint8_t *>(status.data()), status.size(), 0x01020304u,
+                                     back),
+           "relay where: a STATUS packet is not taken");
+}
+
+// Where the players are, from their groups (d012_where.hpp).
+void test_where_tally() {
+    namespace where = d012::where;
+    unsigned lobby = 99u;
+    expect(where::place_of("LOBBY0", lobby) == where::Place::Lobby && lobby == 0u, "where: LOBBY0 is Cornelia");
+    expect(where::place_of("LOBBY15", lobby) == where::Place::Lobby && lobby == 15u, "where: LOBBY15 is Zanarkand");
+    expect(where::place_of("LOBBY16", lobby) == where::Place::Menus, "where: no seventeenth room");
+    expect(where::place_of("MLOBBY", lobby) == where::Place::GroupBattle, "where: MLOBBY is Group Battle");
+    expect(where::place_of("48213907", lobby) == where::Place::Battle, "where: eight digits are a battle");
+    expect(where::place_of("4821390", lobby) == where::Place::Menus, "where: seven digits are not");
+    expect(where::place_of("DISCOVER", lobby) == where::Place::Communications, "where: DISCOVER is Communications");
+
+    const std::string v = "v1", other = "v2";
+    where::Tally tally;
+    // Two players in Midgar, one each in Cornelia and Group Battle, one in the
+    // menus, one trading, and one on another version in Midgar.
+    std::vector<where::Player> now = {
+        {1u, v, std::string("LOBBY8")}, {2u, v, std::string("LOBBY8")},   {3u, v, std::string("LOBBY0")},
+        {4u, v, std::string("MLOBBY")}, {5u, v, std::nullopt},             {6u, v, std::string("DISCOVER")},
+        {7u, other, std::string("LOBBY8")},
+    };
+    tally.update(now);
+    d012::net::relay::Where w = tally.of(v);
+    expect(w.online == 6u && w.lobbies[8] == 2u && w.lobbies[0] == 1u && w.group_battle == 1u && w.menus == 1u &&
+               w.communications == 1u && w.duels == 0u && w.party_battles == 0u,
+           "where: rooms, Group Battle, menus and Communications counted");
+    expect(tally.of(other).online == 1u && tally.of(other).lobbies[8] == 1u && tally.of("v3").online == 0u,
+           "where: each version counted apart");
+    // Midgar's two go into a challenge's battle, and the Group Battle player
+    // and a newcomer into a party battle of three.
+    now = {
+        {1u, v, std::string("11112222")}, {2u, v, std::string("11112222")}, {3u, v, std::string("LOBBY0")},
+        {4u, v, std::string("33334444")}, {8u, v, std::string("MLOBBY")},   {5u, v, std::nullopt},
+    };
+    tally.update(now);
+    now[4].group = std::string("33334444");
+    now.push_back({9u, v, std::string("33334444")});
+    tally.update(now);
+    w = tally.of(v);
+    expect(w.duels == 2u && w.party_battles == 3u && w.lobbies[0] == 1u && w.lobbies[8] == 0u && w.menus == 1u,
+           "where: a challenge's battle and a Group Battle's told apart by where their players came from");
+    // Players already in battles when the tally began: two is a challenge's.
+    where::Tally fresh;
+    fresh.update({{1u, v, std::string("11112222")}, {2u, v, std::string("11112222")},
+                  {3u, v, std::string("55556666")}, {4u, v, std::string("55556666")}, {5u, v, std::string("55556666")}});
+    w = fresh.of(v);
+    expect(w.duels == 2u && w.party_battles == 3u, "where: battles of players never seen before, by their size");
+    // A player back in the menus after a battle, and one who left.
+    tally.update({{1u, v, std::nullopt}});
+    w = tally.of(v);
+    expect(w.online == 1u && w.menus == 1u && w.duels == 0u, "where: players gone are no longer counted");
+}
+
 #if defined(_WIN32)
 using TestSocket = SOCKET;
 constexpr TestSocket kNoTestSocket = INVALID_SOCKET;
@@ -1513,6 +1602,15 @@ void test_relay_introductions() {
     options.port = kPort;
     options.loopback_only = true;
     options.name = "test-relay";
+    options.where = [](std::string_view version) {
+        relay::Where where;
+        if (version == "v1") {
+            where.online = 3u;
+            where.lobbies[8] = 2u;
+            where.duels = 1u;
+        }
+        return where;
+    };
     relay::start(options);
     sockaddr_in to{};
     to.sin_family = AF_INET;
@@ -1574,6 +1672,18 @@ void test_relay_introductions() {
     say(a, input);
     const std::vector<std::string> passed = take_datagrams(b, 500);
     expect(passed.size() == 1u && passed[0] == input, "relay intro: an INPUT still passes through the relay");
+
+    // WHERE, answered to anyone who asks with a query as long as the answer.
+    take_datagrams(a, 100);
+    say(a, relay::where_query(77u, "v1"));
+    relay::Where where;
+    const std::vector<std::string> answers = take_datagrams(a, 1000);
+    expect(answers.size() == 1u && relay::read_where_answer(bytes(answers[0]), answers[0].size(), 77u, where) &&
+               where.online == 3u && where.lobbies[8] == 2u && where.duels == 1u,
+           "relay where: the relay answers WHERE for a version");
+    const std::string short_query = relay::where_query(78u, "v1").substr(0, relay::kWhereAnswer - 1u);
+    say(a, short_query);
+    expect(take_datagrams(a, 300).empty(), "relay where: a query shorter than the answer goes unanswered");
     close_test_socket(a);
     close_test_socket(b);
 }
@@ -2265,6 +2375,136 @@ void test_original_moves() {
     expect(refused, "a file that is not the game's stops the build");
 }
 
+// Bartz's looks from DLC (host/d012_original_moves.cpp fit_look and
+// fighter_look_model), with made-up models in the GMO layout the builder
+// reads: 16 bytes of magic, then {u16 type, u16 header size, u32 size, u32
+// where the children start, u32 data, name} chunks, a model's bones and
+// animations its children.
+namespace looks_test {
+
+using Bytes = std::vector<std::uint8_t>;
+
+void add32(Bytes &out, std::uint32_t value) {
+    for (unsigned k = 0u; k < 4u; ++k) out.push_back(static_cast<std::uint8_t>(value >> (8u * k)));
+}
+
+Bytes chunk(std::uint16_t type, const std::string &name, const std::vector<Bytes> &kids) {
+    Bytes name_bytes(name.begin(), name.end());
+    name_bytes.push_back(0u);
+    while (name_bytes.size() % 4u != 0u) name_bytes.push_back(0u);
+    const std::uint32_t header = 16u + static_cast<std::uint32_t>(name_bytes.size());
+    std::uint32_t size = header;
+    for (const Bytes &kid : kids) size += static_cast<std::uint32_t>(kid.size());
+    Bytes out;
+    out.push_back(static_cast<std::uint8_t>(type));
+    out.push_back(static_cast<std::uint8_t>(type >> 8u));
+    out.push_back(static_cast<std::uint8_t>(header));
+    out.push_back(static_cast<std::uint8_t>(header >> 8u));
+    add32(out, size);
+    add32(out, header);
+    add32(out, header);
+    out.insert(out.end(), name_bytes.begin(), name_bytes.end());
+    for (const Bytes &kid : kids) out.insert(out.end(), kid.begin(), kid.end());
+    return out;
+}
+
+// An animation: a chunk with a little data of its own.
+Bytes motion(const std::string &name, std::uint8_t fill) { return chunk(0x000Bu, name, {Bytes(24u, fill)}); }
+
+Bytes model(const std::vector<std::string> &bones, const std::vector<Bytes> &motions) {
+    std::vector<Bytes> kids;
+    for (const std::string &bone : bones) kids.push_back(chunk(0x0004u, bone, {}));
+    kids.insert(kids.end(), motions.begin(), motions.end());
+    const std::string magic("OMG.00.1PSP\0\0\0\0\0", 16u);
+    Bytes out(magic.begin(), magic.end());
+    const Bytes file = chunk(0x0002u, "file", {chunk(0x0003u, "model", kids)});
+    out.insert(out.end(), file.begin(), file.end());
+    return out;
+}
+
+Bytes row_file(int character, int flags, const std::string &name) {
+    Bytes out;
+    add32(out, 0x0Cu);
+    add32(out, 1u);
+    Bytes row(0x44u, 0u);
+    row[0] = 0xE8u;
+    row[1] = 0x02u;
+    row[6] = static_cast<std::uint8_t>(character);
+    row[7] = 4u;
+    row[8] = static_cast<std::uint8_t>(flags);
+    row[9] = 0x29u;
+    std::copy(name.begin(), name.end(), row.begin() + 0x24);
+    const std::string data = "p_fiv100";
+    std::copy(data.begin(), data.end(), row.begin() + 0x34);
+    out.insert(out.end(), row.begin(), row.end());
+    return out;
+}
+
+} // namespace looks_test
+
+void test_original_moves_looks() {
+    namespace om = d012::original_moves;
+    using namespace looks_test;
+    const std::vector<std::string> bones = {"root", "spine", "head"};
+    const std::vector<Bytes> own = {motion("_000A", 1), motion("_010A", 2)};
+    const std::vector<Bytes> moves = {motion("_600A_OG", 7), motion("_607A_OG", 8)};
+    std::vector<Bytes> all = own;
+    all.insert(all.end(), moves.begin(), moves.end());
+    const Bytes built = model(bones, all);  // his first look as the build makes it
+    const Bytes look = model(bones, own);   // a DLC look as it comes
+    const std::uint64_t big = 0x264000u;
+
+    const om::FittedLook added = om::fit_look(look, built, moves.size(), big);
+    expect(added.fit == om::LookFit::moves_added, "a look with his bones and animations takes the moves");
+    expect(added.bytes == built, "it comes to the same bytes as the build's model, the moves' animations after its own");
+
+    // A look of its own drawing: the same names, other animation data.
+    const Bytes redrawn = model(bones, {motion("_000A", 3), motion("_010A", 4)});
+    std::vector<Bytes> redrawn_all = {motion("_000A", 3), motion("_010A", 4)};
+    redrawn_all.insert(redrawn_all.end(), moves.begin(), moves.end());
+    const om::FittedLook drawn = om::fit_look(redrawn, built, moves.size(), big);
+    expect(drawn.fit == om::LookFit::moves_added && drawn.bytes == model(bones, redrawn_all),
+           "a look with its own animation data keeps it and gets the moves' as the build made them");
+
+    expect(om::fit_look(built, built, moves.size(), big).fit == om::LookFit::has_moves, "a look that has the moves is left as it is");
+    const om::FittedLook other_moves =
+        om::fit_look(model(bones, {own[0], own[1], moves[0], motion("_607A_OG", 9)}), built, moves.size(), big);
+    expect(other_moves.fit == om::LookFit::cannot, "a look with other bytes for a move's animation is not taken as having them");
+
+    const om::FittedLook other_bones = om::fit_look(model({"root", "spine", "tail"}, own), built, moves.size(), big);
+    expect(other_bones.fit == om::LookFit::cannot && other_bones.why.find("bones") != std::string::npos,
+           "a look with other bones cannot take the moves, and says so");
+    expect(om::fit_look(model(bones, {own[0]}), built, moves.size(), big).fit == om::LookFit::cannot,
+           "a look missing one of his animations cannot take the moves");
+    expect(om::fit_look(model(bones, {own[1], own[0]}), built, moves.size(), big).fit == om::LookFit::cannot,
+           "a look with his animations in another order cannot take the moves");
+    expect(om::fit_look(look, built, moves.size(), built.size() - 1u).fit == om::LookFit::cannot,
+           "a look that would come to more than the game's model block cannot take the moves");
+    const Bytes junk(64u, 0x5Au);
+    const om::FittedLook not_model = om::fit_look(junk, built, moves.size(), big);
+    expect(not_model.fit == om::LookFit::cannot && !not_model.why.empty(), "a file that is no model cannot take the moves");
+    bool threw = false;
+    try {
+        (void)om::fit_look(look, look, moves.size(), big);
+    } catch (const om::Error &) {
+        threw = true;
+    }
+    expect(threw, "a built model without the moves' animations is the port's mistake, not the look's");
+
+    const auto fighter = om::fighter_look_model(row_file(9, 0, "P_FIV100_4P"));
+    expect(fighter && *fighter == "P_FIV100_4P", "his DLC fighter row names its model");
+    expect(!om::fighter_look_model(row_file(9, 8, "P_FIV100_4P_A")), "his assist's row is not a fighter look");
+    expect(!om::fighter_look_model(row_file(13, 0, "P_SEV100_4P")), "another character's row is not his");
+    expect(!om::fighter_look_model(row_file(9, 0, "P_FIV100_W")), "a weapon's row is not a fighter look");
+    expect(!om::fighter_look_model(row_file(9, 0, "G_ATT_060")), "a row whose name is no fighter's is not a fighter look");
+    Bytes short_row = row_file(9, 0, "P_FIV100_4P");
+    short_row.resize(40u);
+    expect(!om::fighter_look_model(short_row), "a cut-off row is no row");
+    Bytes other_table = row_file(9, 0, "P_FIV100_4P");
+    other_table[0] = 0x10u;
+    expect(!om::fighter_look_model(other_table), "a file that is not a costume table is no row");
+}
+
 // The Manikin look (host/d012_manikin_rules.cpp): who has one, the next look,
 // and the look labels added to a menu text pack.
 namespace manikin_test {
@@ -2450,6 +2690,8 @@ int main(int argc, char **argv) {
     test_voice_scenes();
     test_movie_splice();
     test_relay_status();
+    test_relay_where();
+    test_where_tally();
     test_relay_introductions();
     test_online_rules();
     test_dlc_packs();
@@ -2459,6 +2701,7 @@ int main(int argc, char **argv) {
     test_battle_cheats();
     test_package_index();
     test_original_moves();
+    test_original_moves_looks();
     test_manikin_look();
     if (g_failures == 0) std::cout << "all passed\n";
     return g_failures == 0 ? 0 : 1;

@@ -165,7 +165,8 @@ analog, each player's right-stick camera and an input delay set from the connect
    - **Play Online**: through the game's server. Nothing to set up; everyone on your release is in the game's lobbies.
    - **Host a Session**: a private session. The game shows your internet address, copied for you to send.
    - **Join a Session**: a friend's session, on your network or by the address they sent.
-2. Pick the same lobby as the other player, and one challenges the other.
+2. Pick the same lobby as the other player, and one challenges the other. The list of lobbies shows how many players
+   are in each, and how many are online, in battles and in Group Battle.
 
 ![The game's Online screen: How do you want to play? with Play Online, Host a Session, Join a Session and Back](docs/images/online-chooser.png)
 
@@ -205,7 +206,8 @@ Both settings are kept in `settings.ini`, not in the game's save ([notes](docs/p
 **Using [RecompLauncher](https://recomplauncher.com/game/dissidia012-pc)?** Install the port there and pick your
 ISO: it runs the same setup without a window (`D012Native.exe --prepare --game <your .iso>`), then starts the game.
 Its video settings show on the game's page. The release's portable zip, `Dissidia012-PC-<version>-Windows-x64.zip`,
-is what it installs; the steps below are for the setup program.
+is what it installs; the steps below are for the setup program. Unpacked the zip yourself? Start `D012Native.exe`: its
+first start asks for your ISO and compiles the game's code, as the setup does.
 
 **1. Download** `Dissidia012-PC-<version>-Windows-x64-Setup.exe` from the
 [latest release](https://github.com/VCKing101/Dissidia012-pc/releases). Nothing else needs to be installed first.

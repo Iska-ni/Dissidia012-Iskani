@@ -169,6 +169,9 @@ The profile's own switches:
 | `D012_TEST_SCENE=<hash>=<hash>[,...]` | Test only: with Japanese voices, the second story scene plays where the game asks for the first (`3DE35414` and `3843E88D` are the Prologue's) |
 | `D012_TEST_MOVIE=<name>` | Test only: that movie (`UP_END.PMF`) plays wherever the game opens one, with Japanese voices or without |
 | `D012_TRACE_VOICES=1` | Log every Japanese sound file the game reads, by the hash of the name it asked for |
+| `D012_CLASSIC_MENU=1` | The menu of before patch 0124: one panel with the pages behind tabs, in the new colours ([menu.md](../docs/port/menu.md)) |
+| `D012_MENU_TEXT_SIZE=<px>` | The menu's text that many pixels high, instead of about 21 px up to 1080 lines and 2 % of the height above |
+| `D012_TRACE_MENU=1` | Log where the Resolution preview's close-ups went, how much a lower resolution changes there, and how many of the game's 2D interface rectangles it left out |
 
 And the framework changes' off switches, each restoring the old behaviour: `D012_PLAYER2_PAD_STAYS=1` (player 2's
 controller never moves to player 1 when player 1's goes), `D012_NO_TEXTURE_EDITS=1` (the game's
@@ -332,6 +335,9 @@ fresh clone of `33800c4`, apply them with `git checkout -b dissidia 33800c4` and
 | 0121 | Save states keep only the parts of guest RAM a game names (`snapshot::set_ram_ranges`, `snapshot::kept_ram_bytes`), all of it when none are named; VRAM whole as before; `<prefix>_SNAPSHOT_ALL_RAM` keeps all of RAM | The port gives the game 64 MiB for Bartz's original moves' bigger sound and effect heaps (d012_model_memory.cpp), and online rollback saved all 64 MiB every frame; it now keeps the game's 32 MiB and the 9 MiB the port hands out ([original-moves.md](../docs/port/original-moves.md)) |
 | 0122 | A patched edition's start turns the interpreter on (`psprecomp::set_interpreter_fallback_enabled`), whatever the build or layout chose; its memory stick is `<memory stick>-patched` beside the one in use, also when `<prefix>_MEMORY_STICK_DIR` named it; a patched overlay is compared with the release's image again on every cache flush (`recompare_patched_overlays`); `<prefix>_TRACE_PATCHED=2`, and the diagnoses `<prefix>_PATCHED_INTERPRET_ALL`, `_PATCHED_INTERPRET_RANGE` and `_PATCHED_COMPARE_VBLANK` | A release build and a packaged copy run with the interpreter off, so a disc mod stopped at its first changed unit, and a packaged copy names its memory stick, so a modded start used the game's own saves ([disc-mods.md](../docs/port/disc-mods.md)) |
 | 0123 | Native text: a quad showing part of a glyph buffer (`fonts::glyph_list`), upright, modulated by its vertex colour with an alpha test of "greater" and a palette of one colour with an alpha ramp, is drawn as its glyphs from a two-page glyph atlas in the quad's place (`Impl::native_text`, `fonts::place`, `fonts::render_at`); quads that draw nothing are skipped; `<prefix>_NO_NATIVE_TEXT`, `<prefix>_TRACE_NATIVE_TEXT` | Every step of a held list in the shop or the accessory list makes about 24 texts, and Sharp text made a 1 MiB (4x) to 4 MiB (8x) texture for each, so the frame stalled 60-130 ms on every step ([sharp-text.md](../docs/port/sharp-text.md)) |
+| 0124 | The menu: a pause screen (Resume, Settings, Controls, Cheats, Resolution and Frame rate in place, Quit game) and a settings screen with the pages behind tabs and a side panel of the focused row's name, description and preview (`ui/menu_look.cpp`); the menu's text about 21 px (`Layer::menu_font_size`, `Layer::MenuScale`); `GameProfile::theme` (`InterfaceTheme`: colours, faces, title) for every screen of the port's own; what the menu says the game does with the right stick, the mouse and the triggers, and which text the font changes, from the profile; `RowOptions::key`; `VulkanRenderer::read_frame`; `<prefix>_CLASSIC_MENU`, `<prefix>_MENU_TEXT_SIZE` | The panel was sized from its text at 3.4 % of the window's height, so a large display showed the same eight rows larger, and some of its text was Monster Hunter's ([menu.md](../docs/port/menu.md)) |
+| 0125 | The menu's previews read the controller in the player's hands (`Layer::menu_gamepad`) and say when the game does not read it; Resolution compares x1, x2 and the paused step on the paused game away from its 2D interface (`VulkanRenderer::interface_rects`); Sharp text shows a line of the game's own text both ways (`fonts::text_sample`); `GameProfile::setting_pictures` and `GameProfile::pause_credit`; the page cards stay at the side panel's bottom; `<prefix>_TRACE_MENU` | A DualSense chosen for player 2 drove the menu while its stick preview said to connect a pad; Resolution, Sharp text and Bloom had no preview; the Network page's Status jumped from row to row ([menu.md](../docs/port/menu.md)) |
+| 0126 | `InstallerUi::run_task` takes a `cancel_note`, shown under the step's Cancel instead of "Cancelling removes everything this step has written so far.", which stays the default for the setup's own steps | A compile at a start keeps the parts it made when cancelled, and its screen said they were removed |
 
 Patches 0012 and 0013 were made on a separate worktree branch during the recompiled-build work and merged onto
 `dissidia` on 18 October 2026; patches 0014 and 0015 followed the same day (bring-up log, section "Stencil"), and
@@ -420,6 +426,21 @@ fresh install in 196 s with the optional "Battle BGM Maker" ticked: the shortcut
 ISO (from `settings.ini`) and `atracdenc.exe`, and made a PSP / PPSSPP ISO from the command line in 13 s; 0.3.0 with
 its Python tool, then 0.4.0 over it in 19 s, removed `bgm-maker/` and FFmpeg's programs and kept the mods.
 
+**The zip started by itself**: the release's zip (the setup's folder, for RecompLauncher) is often unpacked and its
+`D012Native.exe` started directly, with no setup or launcher to compile. Its first start shows PortableKit's setup
+screens, which ask for the ISO and decrypt the executable; then, with no `game-code/main.dll` beside the program,
+the profile's `prepare_game` (`host/d012_game_code.cpp`) compiles the game's code on those screens, the same steps as
+`--compile-game`, before "All set". A copy whose disc is set up but whose code is missing (a setup whose compile
+failed, or a zip copy started before this) compiles on screens of its own at its next start. Cancel, or closing the
+window, stops the compile at the next part and the game does not start; the parts already made stay in
+`game-code-cache/`, so the next start goes on from them. With `D012_GAME_CODE_DIR` set nothing is compiled. Before
+this, such a copy only said "The game's code is not compiled yet" and to run the setup again. Checked on 26 November
+2026 with a zip from `package_installer.py`'s own steps, unpacked into a new folder: the ISO dropped on the first
+screen and used in place, 324 parts compiled in 3 min 18 s on the setup screens, then "All set" and Play started the
+game. With `game-code/` and the cache deleted from that copy, the next start compiled on its own screens; Esc at part
+64 stopped it 12 s later with 87 parts kept, the start after compiled the other 237 and played, and Esc in the game
+still opened the menu.
+
 ```powershell
 cmake -S port -B tools/local/port/build-d012-installer -G Ninja -DCMAKE_BUILD_TYPE=Release `
       -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DD012_INSTALLER_BUILD=ON -DPORTABLEKIT_RELEASE=ON
@@ -463,6 +484,15 @@ by `tools/port/android_runtime.sh`, nothing from the NDK. Those, clang's headers
 programs, remade at every start, and clang runs with `-no-canonical-prefixes` so it finds its headers and the
 linker from the links' folder. Measured on 15 November 2026 on a Galaxy S25 Ultra: 12 s to unpack, 6 min 51 s for
 the whole compile (7 jobs), then the game; the next start went straight to it.
+
+The three compiles at a start (a Windows copy without `game-code/main.dll`, a Linux copy that just updated itself
+from the menu, the Android app) show it the same way, through `host/d012_compile_screens.cpp`: one stage, "Compiling
+the game's code", so the time left runs from its start (the setup's screens restart their estimate whenever the
+stage's text changes, and the compile's own messages, which go to the log, count parts); and Cancel, Esc (Android's
+Back), the pad's Back button or closing the window stop it at the next part, with the parts already made kept in
+`game-code-cache/`, which the screen says under Cancel (patch 0126). On the screens it opens itself, the interface is
+set to take input for the compile, or Esc would wait for the game and open its menu. Before 26 November 2026 the Linux and Android compiles could not be cancelled
+and their time left restarted at every part.
 
 Measured on 28 October 2026 (i7-12700K, 8 jobs, -O1): 4 minutes from the ISO, of which about 1 for the five
 recompiles and 3 for the compile. The C++ it generates is byte for byte the developer pipeline's (main and all
