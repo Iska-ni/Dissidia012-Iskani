@@ -22,6 +22,7 @@ extern "C" {
 #define PADMGR_SYSTEM 0x1E0u      /* RawPad system (replay playback) */
 #define PADMGR_DEAD_ZONE 0x258u   /* float, 100.0 */
 #define PADMGR_FLAGS 0x264u       /* bit 0: replay playback; bit 1: mute */
+#define PADMGR_FLAG_REPLAY 1u     /* set while a saved replay plays (0x088CA9A8) */
 
 /* PadBase, the start of every pad. */
 #define PAD_HELD 0x00u            /* u64 masks */
@@ -94,6 +95,10 @@ typedef struct PadAnalog {
 
 /* main 0x08873084: the mute flag (g->flags & 2). */
 int pad_muted(Guest *g);
+/* The port's, not a game function: the replay-playback flag (g->flags & 1).
+ * While it is set the fighters' pads are fed from a saved replay, whose
+ * sticks are rebuilt from eight-way bits (0x08872304). */
+int pad_replay_playing(Guest *g);
 /* main 0x08871CFC, 0x08871D18, 0x08871D34, 0x08871D50: PadBase isHeld,
  * isPressed, isReleased, isRepeat: any bit of the mask in the field. */
 uint32_t pad_base_test(Guest *g, gaddr pad, uint32_t field, uint32_t lo, uint32_t hi);

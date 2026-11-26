@@ -10,6 +10,10 @@ static gaddr pad_manager(Guest *g) { return g_ld32(g, G_PAD_MANAGER_PTR); }
 /* main 0x08873084 */
 int pad_muted(Guest *g) { return (g_ld32(g, pad_manager(g) + PADMGR_FLAGS) & 2u) != 0u; }
 
+int pad_replay_playing(Guest *g) {
+    return (g_ld32(g, pad_manager(g) + PADMGR_FLAGS) & PADMGR_FLAG_REPLAY) != 0u;
+}
+
 /* main 0x08871CFC (held), 0x08871D18 (pressed), 0x08871D34 (released),
  * 0x08871D50 (repeat) */
 uint32_t pad_base_test(Guest *g, gaddr pad, uint32_t field, uint32_t lo, uint32_t hi) {

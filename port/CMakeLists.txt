@@ -355,6 +355,14 @@ add_library(d012_decomp STATIC "${CMAKE_CURRENT_SOURCE_DIR}/decomp/bgm_table.c"
                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/battle_camera.c"
                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad.c"
                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad_walk.c")
+# The walk and the camera run in battle, where online play and rollback compare
+# both copies bit for bit: no fused multiply-adds there either, as above.
+if(NOT MSVC)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad.c"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad_walk.c"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/battle_camera.c"
+                                PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 target_link_libraries(D012Native PRIVATE d012_decomp)
 if(WIN32)
     target_link_libraries(D012Native PRIVATE ws2_32)  # online play (host/d012_net.cpp)

@@ -784,6 +784,13 @@ void install(portablekit::HleRegistrar &hle) {
     net::battle::must_match("the right-stick camera (D012_NO_RIGHT_STICK_CAMERA)", camera::enabled() ? "on" : "off");
     net::battle::must_match("the smooth stick (D012_NO_SMOOTH_STICK)", decomp::smooth_stick_on() ? "on" : "off");
     net::battle::must_match("analog walking in battle (D012_SMOOTH_STICK_BATTLE)", env("D012_SMOOTH_STICK_BATTLE"));
+    // With fighters walked by the stick, the dead zone decides on which frame
+    // a half-pushed fighter starts to walk, so both copies need the same one.
+    // Its exact value: two that print alike to a few places still differ.
+    char dead_zone[32];
+    std::snprintf(dead_zone, sizeof dead_zone, "%.9g", static_cast<double>(decomp::stick_dead_zone()));
+    net::battle::must_match("the stick's dead zone for analog walking (D012_STICK_DEAD_ZONE)",
+                            decomp::analog_in_battle() ? dead_zone : "not used in battle");
     net::battle::must_match("the camera follow (D012_CAMERA_FOLLOW_DEADZONE)", env("D012_CAMERA_FOLLOW_DEADZONE"));
 #if defined(PORTABLEKIT_HAS_RENDERER)
     portablekit::ui::add_network_rows(&network_rows);

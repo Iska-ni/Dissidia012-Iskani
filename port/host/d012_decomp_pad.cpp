@@ -24,6 +24,9 @@
 
 #include "../decomp/pad_types.h"
 
+#include "snapshot.hpp"
+
+#include <any>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -151,6 +154,13 @@ bool walk_stick(Guest *g, gaddr walker, gaddr pad, PadAnalog &analog) {
     // A battle's replay keeps only the eight-way bits: a fighter steered by
     // the stick's own angle would go elsewhere when the replay is played.
     if (!in_battle_too() && battle_fighter(g, walker)) return g_walk_refusal = "battle", false;
+    // A saved replay plays its fighters' pads from eight-way bits, each stick
+    // rebuilt as 0, 127 or 254 a side (main 0x08872304), through this frame's
+    // dead-zone call, so the checks above pass. The port's stick from those
+    // bytes is a little off the game's eight ways (0.45 degrees straight, 45.2
+    // diagonally): a replay walked by it would drift from the battle it
+    // recorded. Last, so that D012_TRACE_WALK's "replay" says the rest passed.
+    if (pad_replay_playing(g)) return g_walk_refusal = "replay", false;
     g_walk_refusal = "";
     return true;
 }
@@ -165,6 +175,23 @@ std::map<gaddr, Walk> &walks() {
     static std::map<gaddr, Walk> m;
     return m;
 }
+
+// Both maps in save states: rollback goes back to a frame and runs it again,
+// and the camera's follow (d012_camera.cpp) may read a walker's last walk
+// before that frame's walk input has run. Without them a copy that went back
+// would read the newest frame's walk, the other copy the frame's own.
+struct PadSaved {
+    std::map<gaddr, Stick> sticks;
+    std::map<gaddr, Walk> walks;
+};
+const bool added_to_snapshots = (portablekit::snapshot::add(
+                                     "analog stick", [] { return std::any(PadSaved{sticks(), walks()}); },
+                                     [](const std::any &any) {
+                                         const PadSaved &saved = std::any_cast<const PadSaved &>(any);
+                                         sticks() = saved.sticks;
+                                         walks() = saved.walks;
+                                     }),
+                                 true);
 
 // ---- D012_TRACE_WALK -------------------------------------------------------------
 
@@ -375,6 +402,10 @@ struct Install {
 } // namespace
 
 bool smooth_stick_on() { return smooth(); }
+
+bool analog_in_battle() { return smooth() && in_battle_too(); }
+
+float stick_dead_zone() { return dead_zone(); }
 
 bool analog_walker(std::uint32_t walker, PadAnalog *stick) {
     const auto found = walks().find(walker);
