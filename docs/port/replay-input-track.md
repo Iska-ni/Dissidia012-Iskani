@@ -1,0 +1,524 @@
+# Replays that play back the port's own input (plan)
+
+> 26 November 2026. A plan, nothing built. Option B of `analog-movement.md` section 8.7: a battle that the game's
+> own replay file cannot reproduce is saved together with what the port fed it, so that it replays as it happened.
+> "V:" is seen in a run or read in the code, "I:" is inferred.
+>
+> Decided by the owner, 26 November: option B. Such a replay is saved as a file only the port reads,
+> `PCREPLAY.BIN`, in place of the game's `REPLAY.BIN`, so a copy that cannot play it as it happened does not load it
+> at all. Every other replay stays a `REPLAY.BIN` that loads everywhere, and replays from a PSP, PPSSPP or an older
+> port always load and play (3.2, 3.6). This replaces an earlier plan of the same day (a side file `PCINPUT.BIN`
+> beside `REPLAY.BIN`, with a marker in the native data); 3.2 says why.
+>
+> The replay map of 27 November (`docs/research/replay-module.md` and `include/main/replay_types.h` on branch
+> `claude/game-decompile-speedup-bbc65d`) is folded in: the file's layout, its key, the clocks and the order in a
+> frame (sections 2, 3.1 to 3.3). Step 1 is done. Section 4 is the implementation plan (27 November): no more
+> mapping or decompiling is needed to start.
+
+## 1. Why the port's data carries more than the left stick
+
+A saved replay keeps 15 bits a frame for each fighter: D-pad, the four stick directions past 100 of 127.5 on an
+axis, the face buttons, L, R and SELECT (`docs/research/pad-module.md` section 6). The port feeds a battle three
+things those bits do not hold:
+
+| What the port feeds | Recorded natively | Plays back |
+| --- | --- | --- |
+| The analog walk (`D012_SMOOTH_STICK_BATTLE=1`): the stick's angle, and a walk from 0.23 of the stick | Only the eight-way bits | A different fight (V: `analog-movement.md` 8.2, apart at moving frame 31) |
+| The camera follow's dead zone (section 7 there), on for a fighter the stick steers | Nothing | A different camera, and the walk is relative to it (I) |
+| The right-stick and mouse camera, **on by default** | Nothing | A different fight (V, below) |
+
+**The right-stick camera breaks replays today** (V). An eight-way battle (the default build, analog off), walking
+straight forward while the right stick turned the camera, saved and played: the replay matched the battle for 50
+moving frames and parted at 51, as the camera turned. The input was "straight up" in both; the direction in the world
+was not (`build/port/analog-battle/logs/eightway_rightstick.log`). So any replay of a battle in which the player turned
+the camera with the right stick or the mouse already plays a different fight.
+
+So what such a replay must carry is **the port's input track**: everything the port feeds the battle beyond the
+native bits. It fixes replays with the right-stick camera whether or not the analog walk is ever on in battle.
+
+## 2. The native replay
+
+All V unless marked.
+
+- **The offer.** Every battle's ending (battle `0x08B07324`) offers "Save Replay" on the PSP's square when the
+  Options row Save Battle Replays (option 0x12, default Off) is On; not while watching one (mode 9), not in mode 12
+  under a condition (I), and not as such when the replay filled up (`analog-movement.md` 8.2).
+- **The recorder and player.** The task "FIELD::ReplayRecordAndPlayTask" (main `0x0888948C`) calls the recorder
+  (main `0x088CA680`) or, in mode 9, the player (`0x088CA9A8`) once a frame, on the replay object at battle object
+  `+0x7C8` (one static object, at `0x08B99030`). State at replay `+0xBDB8`; the recorder's counts at `+0xA178` (one
+  a fighter), its last mask and run at `+0xBDBC`, `+0xBDC4`, and its clock at `+0xBDAC` (every recorded frame). The
+  player sets the pad manager's flag bit 0 as it starts; per fighter it keeps the mask being played (`+0xBDCC`), the
+  frames left in its run (`+0xBDD4`) and the next record (`+0xBDDC`), and its clock is `+0xBDE4` (every played
+  frame; a rewind zeroes it). During playback each fighter's raw pad gets its frame through `RawPad_inject` (main
+  `0x08872304`): the buttons, each stick rebuilt as 0, 127 or 254 a side, then a poll, which calls the dead-zone
+  routine (main `0x08872138`) with those bytes.
+- **The order in a frame.** The pad poll (priority 15000) runs first, then `ExecPadInitByChangeTask` (100), then the
+  replay task (300), then the fighters. So the recorder reads this frame's poll, and the player's injection replaces
+  it before anything uses it.
+- **When it fills.** A fighter's 5,401st record, or a 201st camera event, sets flags bit 0; the ending then does not
+  offer the save.
+- **The save.** Main `0x0888AD50` copies the replay object into a 60,000-byte save object (battle `+0x7CC`), whose
+  `+0x2BA8` is the buffer `sceUtilitySavedata` writes: file `REPLAY.BIN`, 0xBEA0 bytes, save name `Replay` (main
+  `0x088B0AF8`), folder `ULUS10566ReplayNN`. On disk it is encrypted as a PSP save is (48,816 bytes: 16 more) and
+  listed with its hash in `PARAM.SFO`'s `SAVEDATA_FILE_LIST`. The key is the replay's own, `80176be7…` (main
+  `0x089CB708`), not the game data's; the game passes it with every replay request.
+- **The load.** A LISTLOAD of `REPLAY.BIN` into a 0xBEA0-byte buffer. The game then checks only the file's first two
+  words (1 and 0xBEA0) and copies the data from file offset 0xE8 into the replay object. It reads no more than 0xBEA0
+  bytes, and there is no checksum and no version check.
+- **The file's plaintext**, from that copy:
+
+| Offset | Size | From the replay object | What |
+| ---: | ---: | --- | --- |
+| 0x0000 | 8 | | the save code's words 1 and 0xBEA0, checked by the load |
+| 0x0008 | 0xE0 | | zeros |
+| 0x00E8 | 4 | `+0x0000` | the format word 0x20081106 |
+| 0x00EC | 0x22E4 | `+0x0004` | the battle's set-up: the two fighters' 0x1060-byte set-ups, the rest, and the music |
+| 0x23D0 | 0x3F48 | `+0x22E8` | fighter 0's records: 5,400 slots of 3 bytes (15 bits + a flag, and a run of up to 255 frames) |
+| 0x6318 | 0x3F48 | `+0x6230` | fighter 1's records |
+| 0xA260 | 8 | `+0xA178` | the two record counts |
+| 0xA268 | 0x1C20 | `+0xA180` | 200 entries of 0x24 bytes (I: the Camera Edit data: two vectors, a float, two halves, four bytes) |
+| 0xBE88 | 0x0C | `+0xBDA0` | the camera table's counts: camera data (Camera Edit), recorded camera events, spans |
+| 0xBE94 | 4 | `+0xBDAC` | frames recorded (the recorder's clock) |
+| 0xBE98 | 4 | `+0xBDB0` | a flag byte, padding |
+| 0xBE9C | 4 | `+0xBDB4` | the player's side |
+
+- **Editing.** The replay's pause menu (START while one plays) has Continue, Play to next camera data, Camera Edit
+  mode, Play from beginning, Save data, Return to Creation (seen). Only camera data is edited; the inputs never are.
+  Save data writes the replay again. V (run): a re-save with no edit writes the same plaintext byte for byte; a
+  Camera Edit changes only the camera table and its count.
+- **PortableKit's saves** (`host/save_data/savedata_store.cpp`, `save_transfer.cpp`, `host/hle/hle_savedata.cpp`):
+  - A save writes the game's file, the icons and `PARAM.SFO` into the folder. It keeps what `PARAM.SFO` already
+    lists for other files, and leaves other files in place.
+  - A load reads the file the game names. It copies as much of it as the game's buffer holds (`do_load`), so a
+    longer file gives the game its first bytes and logs the rest.
+  - The hash in the file list is checked only for a file that is listed.
+  - Delete removes the whole folder (`remove_all`).
+  - Backups, exports, imports and the Android import copy every file of a save folder.
+
+## 3. Design
+
+### 3.1 What is recorded
+
+For each fighter the recorder records (a player's pad, not the CPU's), each frame:
+
+- **the left stick's two bytes** that frame's poll used (the dead-zone override already sees them as its input).
+
+For each fighter's camera, each camera update:
+
+- **the camera input `camera_stick` produced** (`d012_camera.cpp`): the turn and the closer push, and the mouse's
+  direct yaw and closer degrees, four floats after the player's camera settings (sensitivity, inversions, dead
+  zone). Recording what was applied, not the stick, keeps a replay right when the player changes those settings later.
+  In an online battle these are already the same on both copies (they come from the injected pads).
+
+And once, a header:
+
+- format version; the **rules the battle ran with**: analog walk in battle on or off, its dead zone, the follow
+  zone's degrees, the right-stick and mouse camera on or off, and a version of the walk and camera maths;
+- the key (3.3); each stream's frame count;
+- the must-match identity of anything else that changes a battle (a disc mod, Bartz's original moves). Proposed:
+  such a battle's replay is a `PCREPLAY.BIN`, and a copy where that identity differs refuses it (3.6).
+
+Each stream is run-length coded (a value and its run), little-endian, the track ended by a CRC-32. Size: a
+three-minute battle with both sticks always moving would be about 200 KB; a usual one, tens of KB.
+
+**The clock is the game's.** A frame's index is the recorder's clock (`+0xBDAC`) while recording, and the player's
+(`+0xBDE4`) while playing. In the four test files the runs add up to the recorder's clock exactly. A host counter
+would drift: restarts, Play from beginning, Play to next camera data and rollback re-runs all move the game's clock,
+and a track keyed to it follows them by construction (a rewind zeroes `+0xBDE4`).
+
+**Where the bytes come from.** The recorder reads the pad bits from this frame's poll, which runs before the replay
+task. The track's stick bytes are the same poll's (the dead-zone routine's input of that frame), so a frame's bytes
+and its bits always belong together.
+
+**Where it stops.** The track stops where the recorder's clock stops. It also stops when flags bit 0 is set (the
+replay is full), since the ending then does not offer the save.
+
+### 3.2 Where it is saved
+
+| | **`PCREPLAY.BIN` in place of `REPLAY.BIN`** (chosen) | `REPLAY.BIN` and a side file `PCINPUT.BIN` (the earlier plan) | A longer `REPLAY.BIN` | A file in the port's folder, `ms0/PSP/MODS/replays/…` |
+| --- | --- | --- | --- | --- |
+| An older port | Does not load it: back at the Creation menu (V, 3.6) | Plays a different fight | Loads the first 48,800 bytes: a different fight (I, from `do_load`) | Plays a different fight |
+| A PSP or PPSSPP | Does not load it (I, 3.6) | Plays a different fight | Refuses it (I: PPSSPP refused a save only 15 bytes too long, `setup.md`) | Plays a different fight |
+| This port, with the port's data lost | Cannot happen: one file | Must find out by a marker in the native data, and refuse | Cannot happen | Must find out, and refuse |
+| How the track stays with its battle | One file, encrypted and hashed in `PARAM.SFO` | A key, a marker in unused record slots, the bits check | One file | A key |
+| Goes with backups, exports, imports, a copied folder | Yes | Only if the folder is copied whole | Yes | No |
+| Goes when the replay is deleted | Yes | Yes | Yes | No: left behind |
+| Writes | One, through a PortableKit hook (3.5) | The game's, then the port's | One, through the same hook | The game's, then the port's |
+
+**The file.** `PCREPLAY.BIN` in the replay's own folder, `ULUS10566ReplayNN`:
+
+- **Name.** A PSP name, eight and three upper-case letters. Its 12 characters fit the file list's 13-byte names.
+- **How it is stored.** Written by the same save as the game's, encrypted with the replay key as `REPLAY.BIN` is
+  (`80176be7…`, which the game passes with the request), and listed with its hash in `PARAM.SFO`'s file list.
+  PortableKit's load checks it as it checks the game's file.
+- **Plaintext.** First the game's 48,800 bytes, exactly what `REPLAY.BIN` would hold. Then the track of 3.1. The
+  game reads only the first 0xBEA0 bytes and checks only the two header words, so it never sees the track (V).
+- **When.** Only for a replay that needs the track (3.4). Every other battle's replay is a `REPLAY.BIN`, byte for
+  byte as today.
+
+**Why not the side file.** Every copy that ignored the side file (a PSP, PPSSPP, an older port) played the wrong
+fight. The port also needed a marker hidden in unused record slots to know a track was missing. With one file, a
+copy that cannot play the replay as it happened does not load it at all. The port never meets native data without
+its track, and the marker goes.
+
+The cost: PSP and PPSSPP players cannot watch these replays at all, where before they saw a different fight.
+
+### 3.3 How the track stays with its native data
+
+1. **One file.** The native part and the track are encrypted and hashed together. A file that is changed or cut
+   short is broken data to PortableKit's load, as any save is.
+2. **The key.** A 64-bit hash of the native part's input:
+   - In it: the format word and the set-up (0xE8 to 0x23D0), both record arrays up to their counts, the counts,
+     the frames recorded (`+0xBDAC`) and the player's side (`+0xBDB4`).
+   - Left out: the header (0x00 to 0xE8); the camera table, which a camera edit changes (the 200 entries and their
+     three counts, `+0xBDA0` to `+0xBDA8`); the flag byte; and the arrays' unused slots.
+   - V (run): a re-save, with or without a camera edit, leaves everything in the key unchanged, so the key survives
+     Edit and Save data.
+   - Its use: a re-save (Edit, then Save data) hands the port only the game's buffer. The track held from the load
+     goes into the new file only if the buffer's key is the track's.
+   - At load it is checked against the file's own native part.
+3. **Every frame's bits.** The native records keep each fighter's four stick-direction bits for every frame. Those
+   bits are a function of that frame's stick bytes (more than 100 of 127.5 from the centre on an axis, by the rules
+   in the header). At load, every frame of the track is run through that rule and must give the native bits exactly,
+   and the frame totals must agree. One file cannot hold another battle's track, so this is a self-check against a
+   fault in the port's own recording or playback.
+
+The camera stream has no native counterpart to check; the file's hash, the key and the CRC cover it.
+
+### 3.4 When a replay is a `PCREPLAY.BIN`
+
+When anything of 3.1 made a difference in the battle:
+
+- a fighter was walked by the port's stick where the bits would not have walked it so;
+- the follow zone fed a camera something other than the game would have;
+- a fighter's camera took the right stick or the mouse;
+- if the proposal of 3.1 is taken, a mod or cheat that changes battles was on.
+
+Otherwise the native bits replay the battle exactly (the D-pad or keys only, no camera turns, analog off). That
+replay is a `REPLAY.BIN` that every copy plays.
+
+This is decided from what the port recorded, when the replay is saved. Nothing is written into the game's replay
+object or its file.
+
+With the right-stick camera on by default, most battles played with a controller will give a `PCREPLAY.BIN` (I: one
+turn of the camera by the stick is enough). A player who wants a replay for a PSP plays with the D-pad and the
+camera left alone.
+
+### 3.5 The replay's life
+
+| Event | What the port does |
+| --- | --- |
+| A battle starts (the recorder's state 0) | The track is cleared and the rules noted |
+| Each frame | At each dead-zone call before the game's recorder runs: the call's stick bytes for its fighter, at the recorder's clock. Each camera update: its input, at the same clock (4.1) |
+| Rollback (online, or the versus self-test) | Nothing in save states: a restore puts the game's clock back, and the frames run again write their slots again (4.1) |
+| Save Replay, or saving over a slot | PortableKit's save asks the port first (the hook below). A replay that needs the track (3.4) is written as `PCREPLAY.BIN`: the game's 48,800 bytes, then the track. Any `REPLAY.BIN` in the folder is removed, with its file-list entry. Any other replay is written as `REPLAY.BIN` as today, and any `PCREPLAY.BIN` is removed, with its entry |
+| Edit, then Save data | The buffer's key is the held track's: `PCREPLAY.BIN` written again with the new camera data and the same track (into the new folder, if saved to another slot) |
+| Play/Edit Replay Data or Convert to AVI (the load) | A folder with `REPLAY.BIN` only loads as it always has. A folder with `PCREPLAY.BIN`: PortableKit reads it and gives the game its first 48,800 bytes, as it does today for a longer file. The port gets the whole plaintext; the track is checked (3.3) and held for the playback, or the load is refused (3.6) |
+| The playback starts (the player's state 0) | The held track attached; its rules apply for this playback, whatever the current settings |
+| Each frame of playback | The dead-zone routine, called by the replay's injection with the rebuilt bytes, gets the track's bytes for that fighter and frame instead (and checks the bits again). The fighters' cameras take their input from the track |
+| Convert to AVI | The same playback |
+| Delete Replay Data | The folder goes, with either file. A replay this build refuses is listed and deleted like any other |
+| Backups, exports, imports, Android import | The folder's files go together |
+| A PSP, PPSSPP or an older port | A `REPLAY.BIN` plays as today. A `PCREPLAY.BIN` is not loaded (3.6) |
+
+**Both files in one folder.** The port writes in this order:
+
+1. the new file;
+2. `PARAM.SFO`, listing the new file and no longer the other;
+3. removing the other file.
+
+So a folder can hold both only after a save cut short, or after a PSP saved over a `PCREPLAY.BIN` folder and left
+that file there (I: step 7). In that case:
+
+- The port reads the file that `PARAM.SFO` lists with a matching hash. In an encrypted save, a file that is not
+  listed is not read; PortableKit's load does not check this itself.
+- If both are listed and pass, it reads `REPLAY.BIN`, since that is what a PSP writes and the port never leaves both
+  on purpose.
+
+Each case gives a replay that plays as recorded. The worst outcome is the slot's older replay, never a track joined
+to another battle.
+
+**The hooks**, none needing the recompiled code regenerated (V):
+
+- **A PortableKit hook on saved files** (new: a PortableKit patch). It is a `GameProfile` field, so nothing about
+  Dissidia goes into `host/`, by PortableKit's `AGENTS.md`. It leaves every other game and every other save as it
+  is. It has three points:
+  - Before `do_save` writes, the profile may give the file another name, add to its data, and name a file it
+    replaces. That file is removed, with its file-list entry, after `PARAM.SFO` is written.
+  - Before `do_load` reads, the profile may name the file to read in the chosen folder.
+  - After a load, the profile is handed the whole plaintext, and may refuse it as broken data.
+- **Not chosen, kept as a fallback:** no PortableKit change.
+  - On a save, the port's `sceUtility` wrapper points the request at a larger buffer of its own and at
+    `PCREPLAY.BIN` for the write.
+  - On a load, after a "no data" result, it reads `PCREPLAY.BIN` itself with PortableKit's save code.
+  - This means more code in the port, a guest buffer of up to about 250 KB to find, and a copy of how PortableKit
+    picks keys.
+- `sceUtility` InitStart, Update and GetStatus, wrapped as `d012_mod_abilities.cpp` and `d012_versus.cpp` already
+  wrap them, for the refusal's message (3.6). The three wrappers chain; the order is to be fixed and documented.
+- No override of the recorder (`0x088CA680`) or the player (`0x088CA9A8`). The port reads the replay object's state
+  and clocks from its dead-zone override and its camera hooks (4.1).
+  - Kept as a fallback, if 4.2 shows a need: overrides of both, from the matched C on the decomp branch.
+  - Both are called from another generated unit (unit 33 into unit 49, seen in the corpus as
+    `invoke_chained_direct`). A registered override turns direct chaining into its unit off, so the calls reach it,
+    at a cost to measure.
+- The dead-zone override and `camera_stick`, already the port's own. `local_camera` answers for the fighters'
+  cameras during a replay that has a track.
+
+### 3.6 What each copy does with each replay
+
+**Decided by the owner (26 November).** No copy plays a replay as a fight other than the one recorded, as far as it
+can tell. Replays from a PSP, PPSSPP or an older port keep loading.
+
+| The replay | This port | An older port | A PSP or PPSSPP |
+| --- | --- | --- | --- |
+| `REPLAY.BIN`: from a PSP, PPSSPP, an older port, or a port battle the native bits replay exactly | Plays as the game does, eight-way, whatever the player's settings | Plays as today | Plays |
+| `PCREPLAY.BIN` | Plays with the track | Listed; choosing it goes back to the Creation menu (V, below) | Not loaded (I, below) |
+| `PCREPLAY.BIN`, damaged | Back at the Creation menu, as for any damaged save (V for `REPLAY.BIN`, below) | As above | Not loaded |
+| `PCREPLAY.BIN` of a newer version (3.7), or one whose track fails 3.3 | Refused with a message | As above | Not loaded |
+
+An older port's replay in which the right-stick camera was used plays wrong, and nothing in it can tell; it plays
+as it does today.
+
+**What keeps a PSP or PPSSPP replay loading:**
+
+- The hook acts only in a folder that holds a `PCREPLAY.BIN`. A `REPLAY.BIN` on its own takes PortableKit's path
+  unchanged, and nothing in this plan refuses it.
+- Its playback keeps the port's own input out, so it runs by the PSP's rules:
+  - the analog walk is refused while a replay plays (V, `analog-movement.md` 8.6);
+  - the right-stick and mouse camera are off during a replay (V: their gate reads the replay flag,
+    `right-stick-camera.md`);
+  - the follow zone acts only for analog walkers.
+- The port reads saves made by PPSSPP and a PSP (`setup.md`: game data saves, since v0.1.1). A replay goes the same
+  way with the game's replay key (I: tested in step 7).
+- Not covered by this plan:
+  - whether the port's maths plays a PSP-made replay to the same end (the VFPU's approximations, I);
+  - a battle cheat or mod that is on while such a replay plays (3.1 proposal, section 5).
+
+**An older port (V).** Tested with a copy of the test save in which one replay folder's `REPLAY.BIN` was taken away,
+on the build of 26 November (main `7362fa5a`):
+
+- The folder is still listed in Play/Edit Replay Data, because its `PARAM.SFO` is there.
+- Choosing it, the load returns no data (`0x80110307`). The game goes back to the Creation menu with the cursor on
+  that entry, and shows no message.
+- Delete Replay Data removes the folder.
+- Evidence: `build/port/analog-battle/logs/no_replay_bin_load.log`, shot `no_replay_bin_back_at_creation.png`.
+
+A `PCREPLAY.BIN` folder looks the same to it, since it reads only the file the game names (I).
+
+**A PSP and PPSSPP (I).** They list the folder by its `PARAM.SFO`, and the game's load finds no `REPLAY.BIN`. What
+they show then (no data, or broken data) is for step 7 to see.
+
+**How the refusal works.** The hook's after-load point refuses with the broken-data result `0x80110306`. V, with a
+damaged replay in a copy of the test save (`build/port/analog-battle/logs/refuse_broken_load.log`, shots
+`refuse_*.png`):
+
+- On that result the game goes back to the Creation menu with the cursor on the entry chosen.
+- It shows no message, and nothing else changes.
+- Play/Edit Replay Data and Convert to AVI behave alike.
+
+So the refusal needs no change to the game's flow:
+
+- The port's `sceUtility` wrapper holds the status at "visible" while its message shows over the list. The message
+  is a `d012_dialogs` box, as the Japanese voices' disc picker opens one.
+- After the message, the wrapper lets the status finish.
+- With no window (scripted runs), the refusal and its reason are logged.
+
+The messages, short and plain (`releasing.md`'s rule for player-facing text):
+
+- A newer version: "This replay was made by a newer version. Update to play it."
+- A track that fails 3.3: "This replay can't be played. Its file is damaged."
+
+A damaged file (a hash that does not match) is treated as the game treats any damaged save.
+
+**The other way round.** A `PCREPLAY.BIN` replay never plays on a PSP or PPSSPP: the player sees it listed, and it
+does not load.
+
+- Not decided, and recommended: a line in the save's detail text when the file is a `PCREPLAY.BIN`: "Made on the PC
+  version; plays only there." The detail text is `SAVEDATA_DETAIL`, shown in the PSP's lists and the port's Load list.
+- Not offered: a PSP copy of such a replay, which would play a different fight.
+
+### 3.7 Rules this sets for later work
+
+- Changing the analog walk, the camera follow or the right-stick camera's maths changes how old tracks play, so each
+  such change bumps the rules' version. A build keeps playing every older version's tracks the old way. A version it
+  does not have (a newer build's) is refused (3.6).
+- Nothing may change how a `REPLAY.BIN` loads. The port never writes a `REPLAY.BIN` of a battle the native bits do
+  not replay.
+- Anything new the port feeds a battle (the half-push bits of 8.7 (b), tilt, touch) goes into a recorded stream or
+  the rules.
+- Online, both copies record the same track (the injected bytes and the camera inputs agree on both), so either
+  player's saved replay plays.
+
+## 4. Implementation
+
+No more mapping or decompiling is needed to start. The map gives every address and field the work uses. Three
+things are left to see, and the first traces of steps 2 to 4 show them (4.2).
+
+### 4.1 Where the code goes
+
+With the map, the port can do without the two overrides 3.5 first planned, of the recorder and the player. It reads
+the replay object's state and clocks, and works from the dead-zone override and the camera hooks it already has. That
+also leaves the direct calls into unit 49 as they are, so there is no slower call to measure.
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| The replay object | `port/decomp/replay_types.h`: the fields the port reads, from the decomp branch's `include/main/replay_types.h` | The replay at `0x08B99030`: state `+0xBDB8`, clocks `+0xBDAC` and `+0xBDE4`, the record counts and arrays, flags `+0xBDE8`. FIELD `*(0x089D6A10)`: mode `+0x4C`, fighters `+0x38` |
+| The track's format | new `port/host/d012_replay_track.cpp`, `.hpp` | The header, the streams, the CRC, the key, the bits check and the test of 3.4: plain functions on bytes, with no guest access |
+| Recording and playback | new `port/host/d012_replay.cpp`, `.hpp` | The track being recorded, the track held from a load, and the hook's Dissidia side (3.5) |
+| The left stick | `d012_decomp_pad.cpp`: `run_dead_zone_smooth` and `walk_stick` | Hands each dead-zone call to `d012_replay`, which records its bytes, or swaps in the track's during a playback |
+| The camera | `d012_camera.cpp`: `local_camera` and `camera_stick` | Hands each result to `d012_replay`, or takes the track's during a playback |
+| The files | PortableKit: `profile.hpp`, `hle_savedata.cpp` (`do_save`, `do_load`), `savedata_store` | The three hook points of 3.5, removing a file with its list entry, and the list's names. A new patch in the series |
+| The refusal's message | the port's `sceUtility` savedata wrappers, `d012_dialogs` | 3.6 |
+| Tests | `port/tests/d012_tests.cpp`; PortableKit's `savedata_tests` | Each step's, in 4.4 |
+
+A switch, `D012_REPLAY_TRACK=1`, turns the track on until step 8. Without it the port does as it does today.
+
+**Recording.** The pad poll runs before the replay task (section 2), so at each dead-zone call the recorder's clock
+is the frame the recorder is about to record.
+
+- A call is for fighter i when its output is that fighter's raw pad's stick: FIELD `+0x38[i]`, its pad at `+0x5A0`,
+  that pad's source, `+PAD_STICK`. `walk_stick` finds the stick the same way now.
+- It is recorded only while the recorder runs: FIELD mode not 9, the replay's state 0 or 1, and flags bit 0 clear.
+  While the state is 0 the track is cleared first, so it starts with the battle.
+- The call's two input bytes go into fighter i's slot at the clock, marked present. A second call in the same frame
+  writes the same slot. After the recorder runs the clock has moved on, and the next frame's poll writes the next
+  slot.
+- Each `camera_stick` result for a fighter's camera goes into that fighter's camera slot at the clock: the turn, the
+  closer push and the mouse's two degrees. The fighter is the camera's owner (`CAM_OWNER`), matched against FIELD's
+  two fighters.
+- The rules (3.1's header) are noted when the battle's first frame is recorded.
+
+**Rollback needs nothing in save states.** A restore puts the game's clock back, and the frames run again write their
+slots again. At the save the track is cut at `+0xBDAC`, and the test of 3.4 runs on that final track, so a frame run
+on a guessed input leaves nothing behind.
+
+**The save** (the hook's before-save point, for a request whose file is `REPLAY.BIN`):
+
+- The recording track belongs to the buffer when its frame count is the buffer's `+0xBDAC` and its bits check
+  against the buffer's records passes. Its key is then taken from the buffer.
+- Otherwise the held track belongs to it when the buffer's key is the held track's (Edit, then Save data).
+- A track that belongs and is needed (3.4): the file is named `PCREPLAY.BIN`, the track goes after the 48,800 bytes,
+  and `REPLAY.BIN` is named as the file it replaces.
+- Otherwise the file stays `REPLAY.BIN`, and a `PCREPLAY.BIN` in the folder is named as the file it replaces.
+
+**The load:**
+
+- The before-load point picks the file by `PARAM.SFO`'s list: `REPLAY.BIN` if it is listed, else `PCREPLAY.BIN` if
+  it is listed, else the game's own name (3.5, both files in one folder). A file that is not listed is never read.
+- After the load, a `PCREPLAY.BIN` is checked: the version, the CRC, the key against its own native part, and the
+  bits check. If it passes, the track is held. If not, the load is refused (3.6).
+- Any other load drops the held track.
+- PortableKit's length repair in `do_load` (for the padded files of earlier builds) never runs on a file the hook
+  named.
+
+**Playback:**
+
+- The held track is attached when a playback starts: at the first dead-zone call with FIELD mode 9, the replay's
+  state 2 and `+0xBDE4` at 0, and only if the replay object's key is the held track's. A rewind (Play from
+  beginning) zeroes `+0xBDE4`, and the track is attached again.
+- The player's injection polls each fighter's pad with the rebuilt bytes while `+0xBDE4` is this frame; it adds 1
+  after both fighters. For a fighter present in that slot, the override writes the track's bytes into the call's
+  input before the routine runs. The game then sees what it saw when the battle was recorded.
+- The same call checks the bits: the rebuilt bytes' against the track's (3.3). On a difference it logs, and the
+  track is dropped for the rest of the playback; the game's own replay goes on, eight-way.
+- `walk_stick` refuses a replay ("replay") only when no track is attached.
+- `local_camera` answers for a fighter's camera while a track is attached, and `camera_stick` then gives that slot's
+  values, not the pad's.
+- The rules are the track's, whatever the current settings: the dead zone, the follow zone, and the versions of 3.7.
+
+### 4.2 Three things to see first
+
+These are runtime traces at the start of the steps, not mapping:
+
+1. **Step 2.** In a recorded battle, per frame: the dead-zone calls for each fighter's pad and the clock each sees.
+   One slot a frame, none missing between the first recorded frame and the stop, as many as `+0xBDAC`. Then the bits
+   check against the walk traces of `analog-movement.md` 8.2 (the part of step 1 left over).
+2. **Step 3.** In a playback: one injection call per fighter a frame, at `+0xBDE4` for that frame, and the real poll
+   that also runs does not undo the swap. After Play from beginning the track attaches again (the map left this
+   restart path open, its section 6 step 4).
+3. **Step 4.** A fighter's camera update runs once a frame in battle, both recording and playing, and sees the clock
+   at the same point of the frame both times. The fighters' cameras run their free and lock-on hooks during a
+   playback, whichever camera the replay shows.
+
+If one of these fails, the fallback of 3.5 still stands: overrides of the recorder and the player.
+
+### 4.3 The track's bytes
+
+Little-endian, after the 48,800 bytes of the native part:
+
+| Field | Size | What |
+| --- | ---: | --- |
+| magic | 4 | `PCRT` |
+| format version | 2 | this layout |
+| rules version | 2 | the walk and camera maths (3.7) |
+| rules | 4 + 4 + 4 | switches (analog walk, right-stick camera, mouse camera), the radial dead zone, the follow zone's degrees |
+| key | 8 | 3.3 |
+| frames | 4 | the recorder's clock at the save (`+0xBDAC`) |
+| identity | 2 + n | what else must match (3.1's proposal); empty for now |
+| four streams | | the two fighters' sticks, then their cameras; each a length, then its runs |
+| CRC-32 | 4 | of everything from the magic on |
+
+A stick run is a present byte, the two stick bytes and a 16-bit length. A camera run is a present byte, the four
+floats and a 16-bit length. A stream's runs must add up to the frames, or the track is broken.
+
+### 4.4 Steps
+
+Each is tested before the next. The test data is a copy of `build/port/data-analog-replay`, never the owner's saves.
+
+1. **Read only. Done 27 November** (`docs/research/replay-module.md` on the decomp branch):
+   - The layout, the key, the counts, the runs and the clocks are read from the code and from the four test files,
+     decrypted offline. There is no checksum (section 2).
+   - A re-save and a Camera Edit change nothing in the key (3.3).
+   - No code sends a replay anywhere (I, static): Communications Mode records and saves it locally, as any battle.
+   - The recorder, the player, the task and the save code are matched C there, with `replay_types.h` for the
+     object. `RawPad_inject` is a near miss.
+   - Not yet: the four-bit rule checked against the walk traces of `analog-movement.md` 8.2, which step 2's tests
+     can do.
+2. **Record and save, no playback.**
+   - PortableKit: the three hook points, removing a file with its list entry, and the list's names. In
+     `savedata_tests`: a renamed file with data added; the replaced file and its entry gone once `PARAM.SFO` is
+     written; the load of a named file; a file not listed is not read; a refusal gives `0x80110306`; and with no
+     hook, every save byte for byte as today.
+   - `d012_replay_track`, with `d012_tests`: a round trip; a broken CRC; a track cut short; a newer version; another
+     battle's key; bits that differ in one frame; runs that do not add up; a track of no frames.
+   - The recording and the before-save point of 4.1.
+   - Done when a scripted analog battle (8.2's walks) saves a `PCREPLAY.BIN` whose track decodes and passes the bits
+     check on every frame, and whose native part is byte for byte the `REPLAY.BIN` the same battle saves with the
+     switch off. A battle walked with the D-pad still saves a `REPLAY.BIN`.
+3. **Load and play the left stick.**
+   - The before-load and after-load points, the attach, the swap, and `walk_stick`.
+   - Done when 8.2's runs, replayed, walk as recorded frame for frame (`D012_TRACE_WALK`'s positions the same) and
+     end the same. A `REPLAY.BIN` plays exactly as on `7362fa5a` (the same trace).
+4. **The camera stream.** Done when the right-stick test and a mouse test replay with the camera's yaw and distance
+   the same each frame (`D012_TRACE_STICK_CAMERA`), and the same walk.
+5. **The two files.**
+   - The `sceUtility` wrappers and the refusal's two messages (3.6).
+   - Played: the three `REPLAY.BIN` test replays made before, and a `PCREPLAY.BIN` replay.
+   - Refused, each with its message and back at the Creation menu: a newer version, and a track that fails 3.3
+     (both made by hand).
+   - Damaged: back at the Creation menu.
+   - On the build of `7362fa5a`: a real `PCREPLAY.BIN` folder is listed, goes back to the Creation menu, and can be
+     deleted.
+   - Then the life of 3.5 in turn: Edit and Save data; saving over a slot each way (the other file and its list
+     entry gone); both files in one folder; Delete; Convert to AVI; backup, export and import.
+6. **Rollback and online.** The versus self-test, with a replay saved after it; an online battle saved on each copy
+   (with the owner there, for the firewall). Both copies' tracks decode the same.
+7. **PPSSPP and the PSP.** On the owner's PPSSPP and on their word, with replays made for the test (not the owner's
+   own saves), and a real PSP's replay if the owner has one:
+   - A replay made on PPSSPP loads in the port and plays the same fight.
+   - A port `REPLAY.BIN` loads and plays there.
+   - A `PCREPLAY.BIN` folder there: whether it is listed, what the load shows, that nothing crashes, and that it can
+     be deleted.
+8. **Then** the analog walk in battle by default, with 8.7's half-push choice, and the track on by default. The Linux
+   and Android builds take the PortableKit patch like the others, and `d012_tests` run on the Linux build too.
+
+## 5. Open questions
+
+- What mode 12 is (set by menu `0x08A505C0`; it withholds the offer under one condition), and what the ending shows
+  for a replay that filled up (I: the item shown unavailable).
+- What a PSP and PPSSPP show for a folder whose `PARAM.SFO` lists `PCREPLAY.BIN` and no `REPLAY.BIN`.
+- Whether a PSP saving over such a folder keeps `PCREPLAY.BIN` and its list entry.
+- Whether the port plays a replay made on a PSP or PPSSPP to the same end (the VFPU's approximations differ between
+  them); step 7 shows it for PPSSPP.
+- Which cheats and mods change a battle, for the proposal of 3.1 (online already pauses cheats, `cheats.md`).
+- Not decided: the detail-text line of 3.6 for PSP and PPSSPP players.
