@@ -359,7 +359,8 @@ Decided (0.1): **the HUD is drawn once across the whole window**, laid out as th
 ## 5. Battle rules in versus
 
 - **Replays: not offered** (0.1). A replay stores the battle set-up, including slot 1's CPU block, so played back
-  slot 1 would be CPU-driven and fight differently (I). The save-replay choice is hidden after a versus battle.
+  slot 1 would be CPU-driven and fight differently (V, 27 November: `replay-input-track.md` step 6). The save-replay
+  choice is hidden after a versus battle, with the Options row Save Battle Replays On too (below).
 - **Rewards: none** (0.1). A Quick Battle gives player 1's save experience, KP, PP and items (V: rewards go to the
   local slot, `battle:0x08B0B71C`). Versus skips all of it, and the battle records.
 - **Results: versus wording** (0.1). The stock results screen is worded from player 1's side; versus shows which
@@ -801,8 +802,13 @@ skipped. The second still starts and shows its list, empty, as it would (list `*
 `0x08B1D314`, then `0x08B1D544`), because the ending waits for it. Skipping that as well stalled the ending. The log
 says "[versus] no rewards for a versus battle". Checked: a versus win lists nothing, and a stock Quick Battle still
 gives its rewards (`stockend/`). **Replays:** neither Quick Battle ending offers to save one, so there was nothing to
-hide. (That holds with the Options row Save Battle Replays Off, the default. With it On the ending offers Save
-Replay after versus too, and the replay plays player 2 as the CPU: seen 27 November, `replay-input-track.md` step 6.)
+hide. That held only with the Options row Save Battle Replays Off, the default: with it On the ending offered Save
+Replay after versus too, and the replay played player 2 as the CPU (seen 27 November, `replay-input-track.md` step
+6). **Fixed** (`run_set_item_state`): the ending sets up its "Save Replay" item, with the row On, by setting the
+item's state (battle `0x08B05040` on the item `*0x08B05258`: 0 offered, 1 shown unavailable); in versus that one
+call is skipped, so the ending is as it is with the row Off. The log says "[versus] no replay to save after a versus
+battle". Checked, with the row On: a versus ending shows no item and square saves nothing; a Quick Battle ending
+still offers Save Replay, with its rewards.
 **Not checked:** whether the battle records (win counts) still change after a versus battle.
 
 **`decomp::call_original`** (harness). An override that only sometimes replaces a function now runs the

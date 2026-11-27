@@ -644,8 +644,9 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      - **Its playback cannot be compared**: the game replays a local versus battle's player 2 as the CPU (the
        set-up keeps slot 1's CPU block, `local-versus.md` 5), so it is another fight from the first frames, with or
        without a track: player 2 never walked, and player 1 was knocked elsewhere before moving. The versus doc has
-       replays not offered after versus; that holds only with Save Battle Replays Off, and with it On (this test
-       save) the ending offers Save Replay. Not changed here; for the owner.
+       replays not offered after versus; that held only with Save Battle Replays Off, and with it On (this test
+       save) the ending offered Save Replay. **The owner chose to hide it** (27 November): done in `d012_versus.cpp`
+       (`local-versus.md`, "No rewards"), so a versus battle saves no replay, with or without a track.
      - **Quick Battle under rollback** (`D012_ROLLBACK_TEST=8,9,any`, 721 restores): player 1 walked at 30, 60, a half
        push and a light push, turned the camera with the right stick and the mouse; the CPU fought to the end. Saved
        `PCREPLAY.BIN`, 3,666 frames, 3,253 slots written more than once, the bits check passing. Played without the
