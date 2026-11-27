@@ -334,13 +334,21 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
         iy = (f0 & 0x80u) ? 1.0f : ((f0 & 0x40u) ? -1.0f : 0.0f);
     }
     const float stick_angle = std::atan2(-analog.y, analog.x) * kDegrees;
+    // The other fighter's position: the lock-on camera aims from the walker
+    // toward it, so it turns the walk too.
+    gaddr foe = 0u;
+    if (const gaddr battle = g_ld32(g, 0x089D6A10u); battle != 0u) {
+        foe = g_ld32(g, battle + 0x38u) == walker ? g_ld32(g, battle + 0x3Cu) : g_ld32(g, battle + 0x38u);
+        if ((foe & 0x1FFFFFFFu) < 0x08800000u) foe = 0u;
+    }
     std::printf("[walk] t=%.3f %llu stick=%.1f deg %.2f game=(%.3f,%.3f|%.3f) input=%s %.1f deg -> world=(%.4f,%.4f) "
-                "heading=%.1f pos=(%.3f,%.3f,%.3f) walker=%08X battle=%08X(%08X,%08X state %u mode %u) clock=%u/%u "
-                "%s\n",
+                "heading=%.1f pos=(%.3f,%.3f,%.3f) foe=(%.3f,%.3f,%.3f) walker=%08X "
+                "battle=%08X(%08X,%08X state %u mode %u) clock=%u/%u %s\n",
                 trace_time(), static_cast<unsigned long long>(calls), stick_angle, analog.magnitude, sx, sy,
                 ldf(g, src + PAD_STICK + 12u), used ? "port" : "game", std::atan2(-iy, ix) * kDegrees, ox, oz,
                 std::atan2(-oz, ox) * kDegrees, ldf(g, walker + 0x30u), ldf(g, walker + 0x34u),
-                ldf(g, walker + 0x38u), walker, g_ld32(g, 0x089D6A10u),
+                ldf(g, walker + 0x38u), foe ? ldf(g, foe + 0x30u) : 0.0f, foe ? ldf(g, foe + 0x34u) : 0.0f,
+                foe ? ldf(g, foe + 0x38u) : 0.0f, walker, g_ld32(g, 0x089D6A10u),
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x38u) : 0u,
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x3Cu) : 0u,
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x48u) : 0u,

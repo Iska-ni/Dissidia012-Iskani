@@ -138,7 +138,7 @@ replay is full), since the ending then does not offer the save.
 | | **`PCREPLAY.BIN` in place of `REPLAY.BIN`** (chosen) | `REPLAY.BIN` and a side file `PCINPUT.BIN` (the earlier plan) | A longer `REPLAY.BIN` | A file in the port's folder, `ms0/PSP/MODS/replays/…` |
 | --- | --- | --- | --- | --- |
 | An older port | Does not load it: back at the Creation menu (V, 3.6) | Plays a different fight | Loads the first 48,800 bytes: a different fight (I, from `do_load`) | Plays a different fight |
-| A PSP or PPSSPP | Does not load it (I, 3.6) | Plays a different fight | Refuses it (I: PPSSPP refused a save only 15 bytes too long, `setup.md`) | Plays a different fight |
+| A PSP or PPSSPP | Does not load it (V for PPSSPP, I for a PSP; 3.6) | Plays a different fight | Refuses it (I: PPSSPP refused a save only 15 bytes too long, `setup.md`) | Plays a different fight |
 | This port, with the port's data lost | Cannot happen: one file | Must find out by a marker in the native data, and refuse | Cannot happen | Must find out, and refuse |
 | How the track stays with its battle | One file, encrypted and hashed in `PARAM.SFO` | A key, a marker in unused record slots, the bits check | One file | A key |
 | Goes with backups, exports, imports, a copied folder | Yes | Only if the folder is copied whole | Yes | No |
@@ -162,6 +162,7 @@ copy that cannot play the replay as it happened does not load it at all. The por
 its track, and the marker goes.
 
 The cost: PSP and PPSSPP players cannot watch these replays at all, where before they saw a different fight.
+Even a `REPLAY.BIN` shows a different fight on the other side after its first seconds, both ways (V, step 7).
 
 ### 3.3 How the track stays with its native data
 
@@ -219,7 +220,7 @@ camera left alone.
 | Convert to AVI | The same playback |
 | Delete Replay Data | The folder goes, with either file. A replay this build refuses is listed and deleted like any other |
 | Backups, exports, imports, Android import | The folder's files go together |
-| A PSP, PPSSPP or an older port | A `REPLAY.BIN` plays as today. A `PCREPLAY.BIN` is not loaded (3.6) |
+| A PSP, PPSSPP or an older port | A `REPLAY.BIN` plays as today. A `PCREPLAY.BIN` is listed and not loaded (3.6; PPSSPP says "Unable to load data.", V, step 7) |
 
 **Both files in one folder.** The port writes in this order:
 
@@ -228,12 +229,13 @@ camera left alone.
 3. removing the other file.
 
 So a folder can hold both only after a save cut short, or after a PSP saved over a `PCREPLAY.BIN` folder and left
-that file there (I: step 7). In that case:
+that file there. PPSSPP does that (V, step 7): its save writes `REPLAY.BIN` and a new `PARAM.SFO` whose file list
+names both files, and leaves `PCREPLAY.BIN`. In that case:
 
 - The port reads the file that `PARAM.SFO` lists with a matching hash. In an encrypted save, a file that is not
   listed is not read; PortableKit's load does not check this itself.
 - If both are listed and pass, it reads `REPLAY.BIN`, since that is what a PSP writes and the port never leaves both
-  on purpose.
+  on purpose. V with the PPSSPP folder above: the port read its `REPLAY.BIN` (48,800 bytes) and played that battle.
 
 Each case gives a replay that plays as recorded. The worst outcome is the slot's older replay, never a track joined
 to another battle.
@@ -275,8 +277,8 @@ can tell. Replays from a PSP, PPSSPP or an older port keep loading.
 
 | The replay | This port | An older port | A PSP or PPSSPP |
 | --- | --- | --- | --- |
-| `REPLAY.BIN`: from a PSP, PPSSPP, an older port, or a port battle the native bits replay exactly | Plays as the game does, eight-way, whatever the player's settings | Plays as today | Plays |
-| `PCREPLAY.BIN` | Plays with the track | Listed; choosing it goes back to the Creation menu (V, below) | Not loaded (I, below) |
+| `REPLAY.BIN`: from a PSP, PPSSPP, an older port, or a port battle the native bits replay exactly | Plays as the game does, eight-way, whatever the player's settings; one made on PPSSPP parts from its battle within seconds (V, step 7) | Plays as today | Plays; one made on the port parts from the port's fight (V for PPSSPP, step 7) |
+| `PCREPLAY.BIN` | Plays with the track | Listed; choosing it goes back to the Creation menu (V, below) | Listed; "Unable to load data.", back to the list (V for PPSSPP, below) |
 | `PCREPLAY.BIN`, damaged | Back at the Creation menu, as for any damaged save (V for `REPLAY.BIN`, below) | As above | Not loaded |
 | `PCREPLAY.BIN` of a newer version (3.7), or one whose track fails 3.3 | Refused with a message | As above | Not loaded |
 
@@ -293,9 +295,10 @@ as it does today.
     `right-stick-camera.md`);
   - the follow zone acts only for analog walkers.
 - The port reads saves made by PPSSPP and a PSP (`setup.md`: game data saves, since v0.1.1). A replay goes the same
-  way with the game's replay key (I: tested in step 7).
+  way with the game's replay key (V for PPSSPP: it loads and plays to its end, step 7).
 - Not covered by this plan:
-  - whether the port's maths plays a PSP-made replay to the same end (the VFPU's approximations, I);
+  - that the port's maths plays a PSP-made replay to the same end. It does not, for PPSSPP (V, step 7): the fight
+    parts within seconds, likely from the VFPU's maths (I);
   - a battle cheat or mod that is on while such a replay plays (3.1 proposal, section 5).
 
 **An older port (V).** Tested with a copy of the test save in which one replay folder's `REPLAY.BIN` was taken away,
@@ -309,8 +312,9 @@ on the build of 26 November (main `7362fa5a`):
 
 A `PCREPLAY.BIN` folder looks the same to it, since it reads only the file the game names (I).
 
-**A PSP and PPSSPP (I).** They list the folder by its `PARAM.SFO`, and the game's load finds no `REPLAY.BIN`. What
-they show then (no data, or broken data) is for step 7 to see.
+**PPSSPP (V, step 7).** It lists the folder by its `PARAM.SFO`, with its title, date, stage and time. Choosing it,
+the system's load says "Unable to load data."; Back returns to the list, and nothing else changes. Delete Replay Data
+removes the folder. **A PSP (I):** the same system load, so most likely the same.
 
 **How the refusal works.** The hook's after-load point refuses with the broken-data result `0x80110306`. V, with a
 damaged replay in a copy of the test save (`build/port/analog-battle/logs/refuse_broken_load.log`, shots
@@ -672,6 +676,54 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
    - A port `REPLAY.BIN` loads and plays there.
    - A `PCREPLAY.BIN` folder there: whether it is listed, what the load shows, that nothing crashes, and that it can
      be deleted.
+   - **Seen (V), 27 November**, on the owner's word ("You may proceed with step 7"). PPSSPP 1.20.4, the firewalled
+     test session `retail/mod-camera-v1` with its mod plugin off. Its own saves and settings were set aside first and
+     put back after, with matching hashes. Inside it, only the test save and replays made for the tests. No PSP
+     replay was tried. Scripts, logs and shots in `build/port/replay-step7`:
+     - `pp.py` drives PPSSPP through its debugger. Its log breakpoint at `wm_walk_input` prints the walker's and the
+       other fighter's positions with both replay clocks.
+     - `ppcompare.py` matches those to the port's walk trace frame by frame. The trace now prints the other
+       fighter's position too (`foe=`).
+   - **A `PCREPLAY.BIN` folder** (Replay08): listed like any replay. Choosing it shows "Unable to load data.", and
+     Back returns to the list; nothing crashes. Delete Replay Data removed another (Replay09): "Delete completed".
+   - **Saving over it.** PPSSPP saved a new battle's replay into Replay08:
+     - It wrote `REPLAY.BIN` and a new `PARAM.SFO` whose file list names both files, and left `PCREPLAY.BIN` there.
+     - The port listed that folder, read its `REPLAY.BIN` (48,800 bytes, "a replay plays without a track") and
+       played that battle to its end menu.
+   - **A port `REPLAY.BIN` in PPSSPP** (Replay01, eight-way, made on the port 26 November):
+     - It loads and plays to its end menu.
+     - For 360 frames it is the port's fight: both fighters' positions agree to 3 decimals at every frame.
+     - At frame 361 the CPU takes one more step in PPSSPP and stops in the port. From there the lock-on camera
+       differs, and so does the player's walk, which is relative to it: 0.26 apart by frame 396.
+     - The port played it the same with the right-stick camera, the mouse, the track and the analog walk off (162 of
+       162 moving frames). So none of the port's features is the cause.
+   - **A PPSSPP replay in the port.** A Quick Battle fought on PPSSPP, saved, then played on both:
+     - The battle: Lightning against a minimal-strength Lv4 CPU, Ultimecia's Castle, 3,133 frames, walking with
+       turns and attacking.
+     - PPSSPP's own playback matches the battle at all 3,003 logged frames, both fighters.
+     - The port loads it and plays it to its end menu, but the fight is already different at frame 206: a jump goes
+       higher in the port, while the CPU still matches there. 28 of the 711 frames compared agree.
+   - **Each copy is exact on its own.** PPSSPP played Replay01 the same twice (3,005 of 3,005 frames) and its own
+     battle exactly; the port does the same for its battles (steps 3 to 6).
+   - **Why (I).** A replay keeps the players' pads only. The CPU and every move are run again through the game's
+     float maths.
+     - PortableKit works out the VFPU's `vrcp`, `vrsq`, `vsqrt`, `vsin`, `vcos`, `vasin`, `vexp2` and `vlog2` with
+       the PC's own maths (`1.0f / x`, `std::sqrt`, … in `vfpu_unary_value`, `src/interpreter.cpp`; the
+       generated code's path was not read).
+     - The PSP's VFPU rounds some of these differently, and PPSSPP copies the PSP.
+     - The battle normalises vectors with `vsqrt.s` and `vrcp.s` in 148 places (`binary-survey.md`). A last-bit
+       difference shows nothing until a comparison tips, as the CPU's step at frame 361 did.
+     - The VFPU's random generator, which differs too, is not it: the three functions that use it ran no times in
+       Replay01's first 426 frames (log breakpoints).
+   - **So:** a replay made on a PSP or PPSSPP shows a different fight in the port after its first seconds, and a port
+     replay shows a different fight there.
+     - Inferred: this holds for every port version, since it happens with all of the port's features off.
+     - Online play is not affected: both copies run the port's maths (and the Windows, Linux and Android builds
+       already battle each other in step).
+     - Matching would need PortableKit's VFPU maths to give the PSP's results bit for bit, written from the
+       documented behaviour (PPSSPP's code is GPL and cannot be copied into PortableKit). That is a task of its own,
+       not part of this plan.
+   - Not done: a real PSP.
 8. **Then** the analog walk in battle by default (the half push as it is: the owner's choice in 8.7), and the track on
    by default. The Linux and Android builds take the PortableKit patch like the others, and `d012_tests` run on the
    Linux build too.
@@ -680,9 +732,10 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
 
 - What mode 12 is (set by menu `0x08A505C0`; it withholds the offer under one condition), and what the ending shows
   for a replay that filled up (I: the item shown unavailable).
-- What a PSP and PPSSPP show for a folder whose `PARAM.SFO` lists `PCREPLAY.BIN` and no `REPLAY.BIN`.
-- Whether a PSP saving over such a folder keeps `PCREPLAY.BIN` and its list entry.
-- Whether the port plays a replay made on a PSP or PPSSPP to the same end (the VFPU's approximations differ between
-  them); step 7 shows it for PPSSPP.
+- What a PSP shows for a folder whose `PARAM.SFO` lists `PCREPLAY.BIN` and no `REPLAY.BIN`. PPSSPP: "Unable to load
+  data." (step 7).
+- Whether a PSP saving over such a folder keeps `PCREPLAY.BIN` and its list entry. PPSSPP keeps both (step 7).
+- Whether a PSP-made replay plays to the same end in the port. A PPSSPP-made one does not (step 7); a PSP's most
+  likely does not either. Which VFPU results differ, and whether the PSP's could be matched in PortableKit.
 - Which cheats and mods change a battle, for the proposal of 3.1 (online already pauses cheats, `cheats.md`).
 - Not decided: the detail-text line of 3.6 for PSP and PPSSPP players.

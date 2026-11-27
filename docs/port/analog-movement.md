@@ -129,7 +129,7 @@ dead-zone probes differ although the function was right).
 | `D012_NO_SMOOTH_STICK=1` | Off: neither override is registered; the game's own functions run (through the lookup, as above). Also turns off the camera follow's dead zone (section 7) |
 | `D012_STICK_DEAD_ZONE=F` | The radial dead zone, a fraction of the nub's range; default 0.1. Must match between online copies while fighters walk by the stick (section 8.6) |
 | `D012_SMOOTH_STICK_BATTLE=1` | Also in battle. **Off by default**: a battle records its replay as the eight-way bits only (main `0x08889628` -> `0x088CA680`, 15 bits a frame), so a battle steered by the stick's real angle replays as a different fight (V, section 8.2). Online, the port's link carries the full sticks (section 8.3) |
-| `D012_TRACE_WALK=1` | Logs every moving frame of the walk (and the pad's action table once) |
+| `D012_TRACE_WALK=1` | Logs every moving frame of the walk (and the pad's action table once), with the walker's and the other fighter's positions (`foe=`) and the replay clocks |
 | `D012_TRACE_PAD_CALLS=1` | Puts the pad accessors in as decompiled C and logs each caller and mask once |
 | `D012_TRACE_PAD_HITS=1` | With the switch above: also each accessor call that answers yes, at most every half second for a caller and mask (section 8.9) |
 | `D012_TRACE_FIGHTER=1` | The battle's first fighter once a frame when something changes: its current attack (id and name), the buttons its pad holds, its position and its flags `+0x5B0` (section 8.9) |
