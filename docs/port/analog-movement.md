@@ -131,6 +131,8 @@ dead-zone probes differ although the function was right).
 | `D012_SMOOTH_STICK_BATTLE=1` | Also in battle. **Off by default**: a battle records its replay as the eight-way bits only (main `0x08889628` -> `0x088CA680`, 15 bits a frame), so a battle steered by the stick's real angle replays as a different fight (V, section 8.2). Online, the port's link carries the full sticks (section 8.3) |
 | `D012_TRACE_WALK=1` | Logs every moving frame of the walk (and the pad's action table once) |
 | `D012_TRACE_PAD_CALLS=1` | Puts the pad accessors in as decompiled C and logs each caller and mask once |
+| `D012_TRACE_PAD_HITS=1` | With the switch above: also each accessor call that answers yes, at most every half second for a caller and mask (section 8.9) |
+| `D012_TRACE_FIGHTER=1` | The battle's first fighter once a frame when something changes: its current attack (id and name), the buttons its pad holds, its position and its flags `+0x5B0` (section 8.9) |
 | `D012_DECOMP_PAD=1` | The accessors in as well; with `D012_NO_SMOOTH_STICK=1` also the faithful dead zone and walk |
 | `D012_CAMERA_FOLLOW_DEADZONE=<deg>` | The camera follow's angular dead zone each side of straight ahead (section 7); default 22.5, 0 to 60. 0 is the game's follow at the walker's true angle |
 | `D012_TRACE_CAMERA_FOLLOW=1` | Logs every free-camera input call: yaw, the follow's angle, what it was fed, the turn, the stick, the walker's position. Puts the free input in as decompiled C even with the zone off |
@@ -382,13 +384,14 @@ phone.
 
 - The walk starts at 0.23 of the stick's travel; the game's direction bits (table B's walk masks and everything read
   from them) at 78% on an axis. On a half push the fighter runs while anything decided from the bits sees no
-  direction. I: R with a direction dodges and R alone guards (table B: R is `{0, 0x20}`), and the direction gates
-  (battle `0x08B32AC4`) and the "any input" test (`0x08B23A48`) read the bits or the game's stick vector. The runs show
-  the gap: at 30 degrees the game's vector was (1, 0), only "right", while the fighter walked 30.
+  direction. The runs show the gap: at 30 degrees the game's vector was (1, 0), only "right", while the fighter walked
+  30. **Measured since (8.9):** ground attacks and dodges are not decided from the bits but from the walk (its flags
+  `+0x5B0` and its direction), so with the switch they follow the port's stick; air attacks and Laguna's EX Burst aim
+  read the bits.
 - One speed: a light push runs at full speed. The game's walk has no other.
 - The walker's direction flags (`+0x5B0`) are set by 67.5-degree sectors, the bits by axis.
-- Only walking was measured. Not tried: dash steering, movement in the air, dodges, chases, walls and rails (the
-  vertical flag), EX Burst stick prompts, the Character Control option on Directional Buttons, keyboard and touch.
+- Not tried, or not settled (8.9): dash steering, chases, walls and rails (the vertical flag), EX Burst stick prompts
+  other than Laguna's, the Character Control option on Directional Buttons, keyboard and touch.
 
 ### 8.6 Changes made
 
@@ -429,6 +432,9 @@ replay.
 - **(b)** The analog-direction bits of battle pads set from the port's radial stick, so dodges and the rest agree with
   the walk. Guest-visible, but made from the bytes alike on every copy, so online-safe; replays then keep when the
   fighter walked, though not where.
+- **Chosen by the owner (27 November): neither; keep it as it is**, after measuring (8.9: ground attacks and dodges
+  already follow the walk, air attacks and Laguna's aim the bits) and playing it: the walk from 0.23 of the stick,
+  the bits at 78% as the game makes them.
 
 ### 8.8 Reproduce
 
@@ -442,6 +448,52 @@ Enter Battle, Next, then A at Opponent Info and the stick. After the battle, X (
 Collection > Creation > Play/Edit Replay Data plays it. The versus run: Battle Mode > Player vs Player (1-on-1) after
 `attach2`, player 2's picks with `pad2 a`, presses held 40 frames (`pad a 40`), as the self-test goes back over short
 ones.
+
+### 8.9 Attacks, dodges and Laguna's EX Burst with the analog walk (27 November 2026)
+
+The owner asked how attacks, chases and EX Bursts (Laguna's in particular) take input with the analog walk. Measured
+(V) with `D012_SMOOTH_STICK_BATTLE=1`, the build `tools/local/port/build-d012-replay` and the data copy
+`build/port/data-analog-inputs` (Infinite HP and EX, `D012_TEST_EX_FULL=1`, `D012_TEST_UNLOCK_FIGHTERS=1`). Laguna in
+Quick Battle against a minimal CPU and in Player vs Player against an idle Lightning; Bartz for the chase.
+`D012_TRACE_FIGHTER=1` names the attack each press started (the record at `*(fighter+0x101C)`, its id and debug name),
+`D012_TRACE_PAD_HITS=1` which pad checks answered yes, and `D012_TRACE_WALK=1` what the walk took. "Half" is a push of
+0.6 (the port's magnitude 0.51, no direction bit); the pad's bits and the walker's flags `+0x5B0` are logged as each
+attack starts.
+
+**The walk runs every frame the stick is pushed**, in every state seen: attacks, the air, dodges, the EX Burst's aim.
+What its output does depends on the state.
+
+| What | Decided by | With the analog walk |
+| --- | --- | --- |
+| Ground Bravery and HP attack | the walk's flags `+0x5B0` (each axis within 67.5 degrees), not the pad's bits | A half push picks the directional attack. Laguna: no push Machine Gun; full or half up Sniper; full or half down, full or half right Grenade; HP full or half down Beam. At 30 degrees full the bits said only "right" and the attack was Sniper, the up one (full right gives Grenade) |
+| Air Bravery attack | the pad's bits | Half down gave the neutral Shotgun, full down the Missile (Quick Battle and versus) |
+| Dodge (R + ×) | the walk | Half pushes dodged exactly as full ones, sideways (8.9 units, 0.36 a frame, the same way; four pairs) and up. A 30-degree push dodged 28 degrees off the side dodge: the stick's angle, not a 45-degree diagonal |
+| Guard (R alone) | — | Guarded with a half or full push |
+| Air movement | the walk | A half push moves the fighter in the air as a full one |
+| Laguna's EX Burst aim (Desperado) | the direction gates, battle `0x08B32B4C` up, `0x08B32BF4` down, `0x08B32D44` left, `0x08B32C9C` right (the family of `0x08B32AC4`): the bits | Unchanged. The gates were first called when the aim began, and answered yes only on full pushes. Through 1.4 s of a half push left the crosshair stayed on Lightning; a full push left took it off her within a few frames (`build/port/analog-inputs/shots/crop_aim_final.png`) |
+| EX Mode, the EX Burst's start and its □ prompts | buttons | Unchanged |
+
+So on the ground the analog walk already changes the battle's rules: a light push picks directional attacks and
+dodges, and a push between 22.5 and 67.5 degrees counts as a diagonal for the attack (the game: only 38 to 52, and
+only past 78% on both axes). I: on a PSP, and with the switch off, the flags are set from the bits (`pad_walk.c`), so
+the attack there follows the bits (a 30-degree push would give the "right" attack, Grenade). Not run with the switch
+off for a side-by-side.
+
+**Not settled:**
+- **Dash steering.** △ needed a press of 8 frames in split screen; the dashes that fired climbed walls and pillars of
+  Old Chaos Shrine, and none compares with another.
+- **Chases.** Bartz's air down attack brought up "× : Chase" twice; × pressed after it came out as jumps and no chase
+  began. What a chase reads is not measured. The owner played them by hand (below).
+
+**The owner's play** (27 November, `build/port/Play analog battle test 1127.cmd`, the same build on a copy of the test
+save): Laguna, chase attacks included, "works well. doesn't feel any different than eight way but with the finer
+precision in analog direction".
+- Other EX Bursts' stick prompts, walls and rails, the Directional Buttons control option.
+
+Scripts in `build/port/analog-inputs`: `start.ps1` (the switches above), `step.py`/`seq.py` (live steps, wall-clock
+marks in `marks.txt`), `tests2.py GROUP` (the test groups), `analyze2.py LOG PREFIX` (attack, bits and flags per test),
+`motion.py LOG PREFIX` (dodge and dash travel), `cropsheet.py`; logs `inputs1.log` to `inputs4.log`. In split screen
+the input script's frames run at about 30 a second, and a jump needs a press of 8 frames.
 
 ## Reproduce
 

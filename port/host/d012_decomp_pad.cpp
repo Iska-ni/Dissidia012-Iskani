@@ -29,6 +29,7 @@
 
 #include <any>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -101,10 +102,13 @@ bool stick_pushed(Guest *g, gaddr in) {
     return std::fabs(x - 127.5f) > 1.0f || std::fabs(y - 127.5f) > 1.0f;
 }
 
+void trace_fighter(Guest *g, gaddr out);
+
 // The game's routine, and the port's stick kept beside it. The differential
 // test checks the first calls (at boot, the stick at rest) and, as a probe
 // of their own, calls with the stick pushed.
 void run_dead_zone_smooth(Guest *g, const CallState &in, GuestRegs &out) {
+    trace_fighter(g, a(in, 0));
     if (verifying() && stick_pushed(g, a(in, 1)))
         verify_probe("pad_apply_dead_zone (stick pushed)", F_PAD_APPLY_DEAD_ZONE, Returns::Integer64, run_dead_zone, in,
                      args_of(in));
@@ -198,9 +202,69 @@ const bool added_to_snapshots = (portablekit::snapshot::add(
 
 // ---- D012_TRACE_WALK -------------------------------------------------------------
 
+// The wall clock in seconds (to the millisecond, within a day), at the start of
+// each trace line: a scripted run's steps are matched to what they caused.
+double trace_time() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count() % 86400000) / 1000.0;
+}
+
 bool tracing_walk() {
     static const bool on = flag("D012_TRACE_WALK");
     return on;
+}
+
+// ---- D012_TRACE_FIGHTER ----------------------------------------------------------
+
+// The battle's first fighter (the player's), once a frame at its pad's
+// dead-zone call, when anything below changes: its current attack (the
+// record at *(fighter+0x101C), its id and its debug name at +0x64;
+// docs/research/battle-moveset.md), the logical buttons its pad holds (as of
+// the last update), its position (when it moved 0.05) and its flags +0x5B0.
+void trace_fighter(Guest *g, gaddr out) {
+    static const bool on = flag("D012_TRACE_FIGHTER");
+    if (!on) return;
+    const gaddr battle = g_ld32(g, G_BATTLE);
+    if (battle == 0u || (battle & 0x1FFFFFFFu) < 0x08800000u) return;
+    const gaddr fighter = g_ld32(g, battle + BATTLE_FIGHTER0);
+    if (fighter == 0u || (fighter & 0x1FFFFFFFu) < 0x08800000u) return;
+    const gaddr pad = g_ld32(g, fighter + 0x5A0u);
+    if (pad == 0u || (pad & 0x1FFFFFFFu) < 0x08800000u) return;
+    if (g_ld32(g, pad + LOGICALPAD_SRC) + PAD_STICK != out) return;
+    const gaddr attack = g_ld32(g, fighter + 0x101Cu);
+    unsigned id = 0u;
+    char name[17] = {};
+    if (attack != 0u && (attack & 0x1FFFFFFFu) >= 0x08800000u) {
+        id = g_ld8(g, attack) | (static_cast<unsigned>(g_ld8(g, attack + 1u)) << 8);
+        for (int i = 0; i < 16; ++i) {
+            const auto c = static_cast<char>(g_ld8(g, attack + 0x64u + static_cast<std::uint32_t>(i)));
+            name[i] = (c >= 0x20 && c < 0x7F) ? c : (c == 0 ? '\0' : '?');
+            if (c == 0) break;
+        }
+    }
+    const std::uint32_t held_lo = g_ld32(g, pad + PAD_HELD), held_hi = g_ld32(g, pad + PAD_HELD + 4u);
+    const auto rd = [g](gaddr address) {
+        float v;
+        std::memcpy(&v, g_ptr(g, address, 4), 4);
+        return v;
+    };
+    const float x = rd(fighter + 0x30u), y = rd(fighter + 0x34u), z = rd(fighter + 0x38u);
+    const std::uint32_t flags = g_ld32(g, fighter + WALKER_INPUT_FLAGS);
+    static gaddr last_attack = 1u;
+    static std::uint32_t last_lo = 1u, last_hi = 1u, last_flags = 1u;
+    static float lx = 1e9f, ly = 1e9f, lz = 1e9f;
+    const bool moved = std::fabs(x - lx) + std::fabs(y - ly) + std::fabs(z - lz) > 0.05f;
+    if (attack == last_attack && held_lo == last_lo && held_hi == last_hi && flags == last_flags && !moved) return;
+    last_attack = attack;
+    last_lo = held_lo;
+    last_hi = held_hi;
+    last_flags = flags;
+    lx = x;
+    ly = y;
+    lz = z;
+    std::printf("[fighter] t=%.3f attack=%u %s held=%08X:%08X pos=(%.2f,%.2f,%.2f) flags=%08X\n", trace_time(), id,
+                name[0] ? name : "-", held_hi, held_lo, static_cast<double>(x), static_cast<double>(y),
+                static_cast<double>(z), flags);
 }
 
 float ldf(Guest *g, gaddr address) {
@@ -251,9 +315,9 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
         iy = (f0 & 0x80u) ? 1.0f : ((f0 & 0x40u) ? -1.0f : 0.0f);
     }
     const float stick_angle = std::atan2(-analog.y, analog.x) * kDegrees;
-    std::printf("[walk] %llu stick=%.1f deg %.2f game=(%.3f,%.3f|%.3f) input=%s %.1f deg -> world=(%.4f,%.4f) "
+    std::printf("[walk] t=%.3f %llu stick=%.1f deg %.2f game=(%.3f,%.3f|%.3f) input=%s %.1f deg -> world=(%.4f,%.4f) "
                 "heading=%.1f pos=(%.3f,%.3f,%.3f) walker=%08X battle=%08X(%08X,%08X state %u mode %u) %s\n",
-                static_cast<unsigned long long>(calls), stick_angle, analog.magnitude, sx, sy,
+                trace_time(), static_cast<unsigned long long>(calls), stick_angle, analog.magnitude, sx, sy,
                 ldf(g, src + PAD_STICK + 12u), used ? "port" : "game", std::atan2(-iy, ix) * kDegrees, ox, oz,
                 std::atan2(-oz, ox) * kDegrees, ldf(g, walker + 0x30u), ldf(g, walker + 0x34u),
                 ldf(g, walker + 0x38u), walker, g_ld32(g, 0x089D6A10u),
@@ -312,15 +376,28 @@ const char *field_name(std::uint32_t field) {
     }
 }
 
-// Every caller and mask once.
+// Every caller and mask once; with D012_TRACE_PAD_HITS=1 also each call
+// that answers yes, at most every half second for a caller and mask.
 void trace_test(const char *kind, std::uint32_t field, const CallState &in, std::uint32_t result) {
+    static const bool hits = flag("D012_TRACE_PAD_HITS");
+    if (hits && result != 0u) {
+        static std::map<std::tuple<std::string, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>, double>
+            last;
+        const double now = trace_time();
+        double &when = last[{kind, field, ra(in), a(in, 2), a(in, 3)}];
+        if (now - when > 0.5 || now < when) {
+            when = now;
+            std::printf("[hit] t=%.3f %s %s ra=%08X pad=%08X mask=%08X:%08X\n", now, kind, field_name(field), ra(in),
+                        a(in, 0), a(in, 3), a(in, 2));
+        }
+    }
     static std::set<std::tuple<std::string, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>> seen;
     if (!seen.insert({kind, field, ra(in), a(in, 2), a(in, 3)}).second) return;
-    std::printf("[pad] %s %s ra=%08X pad=%08X mask=%08X:%08X -> %u\n", kind, field_name(field), ra(in), a(in, 0),
-                a(in, 3), a(in, 2), result);
+    std::printf("[pad] t=%.3f %s %s ra=%08X pad=%08X mask=%08X:%08X -> %u\n", trace_time(), kind, field_name(field),
+                ra(in), a(in, 0), a(in, 3), a(in, 2), result);
 }
 
-// A caller's stick when it changes, a few thousand lines in all.
+// A caller's stick when it changes, twenty thousand lines in all.
 void trace_stick(const char *kind, Guest *g, const CallState &in) {
     static std::map<std::uint32_t, std::array<int, 4>> last;
     static int lines = 0;
@@ -331,9 +408,9 @@ void trace_stick(const char *kind, Guest *g, const CallState &in) {
     auto [it, inserted] = last.try_emplace(ra(in), q);
     if (!inserted && it->second == q) return;
     it->second = q;
-    if (++lines > 4000) return;
-    std::printf("[pad] %s stick ra=%08X pad=%08X dir=(%.3f,%.3f) len=%.3f\n", kind, ra(in), a(in, 1), v[0], v[1],
-                v[3]);
+    if (++lines > 20000) return;
+    std::printf("[pad] t=%.3f %s stick ra=%08X pad=%08X dir=(%.3f,%.3f) len=%.3f\n", trace_time(), kind, ra(in),
+                a(in, 1), v[0], v[1], v[3]);
 }
 
 template <std::uint32_t Field>
