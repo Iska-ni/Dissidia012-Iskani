@@ -6,6 +6,8 @@
 // D012_REPLAY_TRACK=1 turns it on (off by default until the plan's step 8).
 // Without it nothing here acts, and every replay is the game's REPLAY.BIN.
 // D012_TRACE_REPLAY_TRACK=1 logs the recording's clocks and the playback's calls.
+// D012_TEST_REPLAY_DAMAGE=newer|crc|bits[,...] saves PCREPLAY.BIN files damaged
+// on purpose, one each in turn, to see a refused load.
 //
 // MIT licence; see port/README.md.
 #pragma once
@@ -18,6 +20,10 @@
 #include <span>
 #include <string>
 #include <vector>
+
+namespace portablekit {
+class HleRegistrar;
+}
 
 namespace d012::replay {
 
@@ -61,6 +67,10 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
 // load refused with `reason`; a REPLAY.BIN drops any held track.
 [[nodiscard]] bool after_load(const std::string &folder, const std::string &file,
                               std::span<const std::uint8_t> data, std::string &reason);
+
+// The save utility's status poll wrapped, for a refused replay's message
+// (d012_hle.cpp; with D012_REPLAY_TRACK=1 only).
+void install(portablekit::HleRegistrar &hle);
 
 // While a saved replay plays with its track: the rules its battle was
 // recorded with (the walk and the camera follow use them, whatever the

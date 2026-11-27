@@ -16,10 +16,19 @@
 #include "../decomp/pad_types.h"
 #include "../decomp/replay_types.h"
 
+#include "hle/hle_common.hpp"
+#include "portablekit/hle_extension.hpp"
+#include "psprecomp/runtime.hpp"
+#if defined(PORTABLEKIT_HAS_RENDERER)
+#include "ui/message_dialog.hpp"
+#endif
+
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 
 namespace d012::replay {
 namespace {
@@ -182,6 +191,82 @@ void trace_stream(const char *kind, int index, const std::vector<Slot> &slots, c
 void log_line(const std::string &text) {
     std::printf("[replay] %s\n", text.c_str());
     std::fflush(stdout);
+}
+
+// ---- A refused load's message ------------------------------------------------------
+
+// The messages of 3.6, short and plain.
+constexpr const char *kNewerText = "This replay was made by a newer version. Update to play it.";
+constexpr const char *kDamagedText = "This replay can't be played. Its file is damaged.";
+
+// A PCREPLAY.BIN refused by after_load: its message, shown once the save
+// utility is done, while the game is held at "visible" (install below).
+struct Refusal {
+    bool pending = false;
+    std::string text;
+    bool shown = false;
+    std::atomic<bool> open{false};
+};
+
+Refusal &refusal() {
+    static Refusal r;
+    return r;
+}
+
+void refuse(const char *text) {
+    Refusal &r = refusal();
+    r.pending = true;
+    r.text = text;
+    r.shown = false;
+    r.open = false;
+}
+
+// D012_TEST_REPLAY_DAMAGE=newer|crc|bits[,...]: a PCREPLAY.BIN saved on
+// purpose as a newer version's, with a broken CRC, or with a track whose bytes
+// do not give the replay's bits, to see each refusal (the plan's step 5). A
+// list damages the PCREPLAY.BIN saves in turn, one each; later saves are
+// whole.
+std::string test_damage() {
+    static std::vector<std::string> left = [] {
+        std::vector<std::string> list;
+        const char *value = std::getenv("D012_TEST_REPLAY_DAMAGE");
+        std::string text = value != nullptr ? value : "";
+        for (std::size_t at = 0; at <= text.size();) {
+            const std::size_t comma = std::min(text.find(',', at), text.size());
+            if (comma > at) list.push_back(text.substr(at, comma - at));
+            at = comma + 1u;
+        }
+        std::reverse(list.begin(), list.end());
+        return list;
+    }();
+    if (left.empty()) return {};
+    std::string how = left.back();
+    left.pop_back();
+    return how;
+}
+
+void damage_for_test(Track &track, std::vector<std::uint8_t> &bytes, const std::string &how) {
+    if (how == "bits") {
+        // The first present slot of fighter 0 pushed full the other way on X.
+        for (auto &slot : track.sticks[0]) {
+            if (!slot.present) continue;
+            slot.x = slot.x >= 0x80u ? 0u : 255u;
+            break;
+        }
+        bytes = encode(track);
+    } else if (how == "newer" && bytes.size() > 8u) {
+        const std::uint16_t newer = kFormatVersion + 1u;
+        bytes[4] = static_cast<std::uint8_t>(newer & 0xFFu);
+        bytes[5] = static_cast<std::uint8_t>(newer >> 8);
+        const std::uint32_t crc = crc32(std::span<const std::uint8_t>(bytes.data(), bytes.size() - 4u));
+        for (int i = 0; i < 4; ++i) bytes[bytes.size() - 4u + static_cast<std::size_t>(i)] =
+            static_cast<std::uint8_t>(crc >> (8 * i));
+    } else if (how == "crc" && bytes.size() > 16u) {
+        bytes[bytes.size() / 2u] ^= 0x55u;
+    } else {
+        return;
+    }
+    log_line("D012_TEST_REPLAY_DAMAGE=" + how + ": the track is saved damaged on purpose");
 }
 
 // ---- Playback --------------------------------------------------------------------
@@ -477,7 +562,8 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
         log_line(folder + ": REPLAY.BIN (" + why + ")");
         return;
     }
-    const std::vector<std::uint8_t> bytes = encode(track);
+    std::vector<std::uint8_t> bytes = encode(track);
+    if (const std::string how = test_damage(); !how.empty()) damage_for_test(track, bytes, how);
     data.insert(data.end(), bytes.begin(), bytes.end());
     file = "PCREPLAY.BIN";
     replaces = "REPLAY.BIN";
@@ -509,14 +595,16 @@ bool after_load(const std::string &folder, const std::string &file, std::span<co
     if (data.size() < kNativeSize || !is_native(data.first(kNativeSize))) {
         reason = "its replay data is damaged";
         log_line(folder + ": PCREPLAY.BIN refused, " + reason);
+        refuse(kDamagedText);
         return false;
     }
     const auto native = data.first(kNativeSize);
     const DecodeResult decoded = decode(data.subspan(kNativeSize));
     if (decoded.status != Decoded::Ok) {
-        reason = decoded.status == Decoded::Newer ? "made by a newer version (" + decoded.reason + ")"
+        reason = decoded.status == Decoded::Newer ? decoded.reason
                                                   : "its track is damaged (" + decoded.reason + ")";
         log_line(folder + ": PCREPLAY.BIN refused, " + reason);
+        refuse(decoded.status == Decoded::Newer ? kNewerText : kDamagedText);
         return false;
     }
     const auto key = native_key(native);
@@ -528,6 +616,7 @@ bool after_load(const std::string &folder, const std::string &file, std::span<co
     }
     if (!reason.empty()) {
         log_line(folder + ": PCREPLAY.BIN refused, " + reason);
+        refuse(kDamagedText);
         return false;
     }
     Held &h = held();
@@ -546,6 +635,49 @@ const Rules *playback_rules(Guest *g) {
     Recorder r;
     if (!playing_battle(g, r)) return nullptr;
     return &held().track.rules;
+}
+
+// A refused load comes back to the game as broken data (0x80110306), and the
+// game goes back to the Creation menu with no message (3.6). The status poll
+// is wrapped: once the save utility is done (status 3) with a refusal of the
+// port's pending, the message opens, and the game sees "visible" (2) until it
+// is closed; then the utility's own status. With no window to draw it in,
+// the refusal is only logged. A new request forgets a refusal not shown.
+void install(portablekit::HleRegistrar &hle) {
+    if (!track_on()) return;
+    constexpr std::uint32_t kInitStart = 0x50C4CD57u, kGetStatus = 0x8874DBE0u;
+    constexpr std::uint32_t kVisible = 2u, kQuit = 3u;
+    const portablekit::HleFunction init = hle.bound_function("sceUtility", kInitStart);
+    const portablekit::HleFunction status = hle.bound_function("sceUtility", kGetStatus);
+    if (!init || !status) {
+        std::cerr << "[replay] the save utility is not bound; a refused replay is not explained\n";
+        return;
+    }
+    hle.bind("sceUtility", kInitStart, [init](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+        Refusal &r = refusal();
+        if (!r.open) r.pending = false;
+        init(rt, ctx);
+    });
+    hle.bind("sceUtility", kGetStatus, [status](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+        status(rt, ctx);
+        Refusal &r = refusal();
+        if (!r.pending || ctx.gpr[2] != kQuit) return;
+        if (!r.shown) {
+            r.shown = true;
+#if defined(PORTABLEKIT_HAS_RENDERER)
+            namespace ui = portablekit::ui;
+            ui::MessageRequest request;
+            request.text = r.text;
+            r.open = ui::open_game_message(std::move(request), [](ui::MessageAnswer) { refusal().open = false; });
+#endif
+            log_line(std::string("refused replay: \"") + r.text + "\"" + (r.open ? "" : " (no window: not shown)"));
+        }
+        if (r.open) {
+            ctx.gpr[2] = kVisible;
+            return;
+        }
+        r.pending = false;
+    });
 }
 
 } // namespace d012::replay

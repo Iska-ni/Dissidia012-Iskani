@@ -18,6 +18,7 @@
 #include "d012_mod_abilities.hpp"
 #include "d012_mods.hpp"
 #include "d012_original_moves_feature.hpp"
+#include "d012_replay.hpp"
 #include "d012_rollback.hpp"
 #include "d012_skill_pages.hpp"
 #include "d012_sync.hpp"
@@ -169,6 +170,9 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     // The Discord status (d012_discord.cpp).
     discord::install(hle);
     dialogs::install(hle);
+    // A refused replay's message, over the save utility's status
+    // (d012_replay.cpp; D012_REPLAY_TRACK=1 for now).
+    replay::install(hle);
     // A mod's abilities kept out of the save file (d012_mod_abilities.cpp):
     // after the dialogs, so it wraps their save utility polls.
     mod_abilities::install_saves(hle);

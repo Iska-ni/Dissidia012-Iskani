@@ -255,6 +255,10 @@ to another battle.
     picks keys.
 - `sceUtility` InitStart, Update and GetStatus, wrapped as `d012_mod_abilities.cpp` and `d012_versus.cpp` already
   wrap them, for the refusal's message (3.6). The three wrappers chain; the order is to be fixed and documented.
+  **Fixed (step 5):** `d012_hle.cpp` installs the replay's InitStart and GetStatus wrappers after `dialogs::install`
+  and before `mod_abilities::install_saves`, so the abilities' wrapper calls the replay's, which calls the earlier
+  ones. The replay's only changes a status of 3 to 2 while its message is open, which the abilities' wrapper takes
+  for "not done yet" and waits; it never touches a save's data. Update is not wrapped.
 - No override of the recorder (`0x088CA680`) or the player (`0x088CA9A8`). The port reads the replay object's state
   and clocks from its dead-zone override and its camera hooks (4.1).
   - Kept as a fallback, if 4.2 shows a need: overrides of both, from the matched C on the decomp branch.
@@ -551,7 +555,7 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
        from its battle, as before: it has no track).
      - Not run: a refused load (step 5 makes the damaged and newer files), a battle walked by both fighters' sticks
        (local versus), the camera stream (step 4).
-4. **The camera stream. Done 27 November** (uncommitted). Done when the right-stick test and a mouse test replay
+4. **The camera stream. Done 27 November.** Done when the right-stick test and a mouse test replay
    with the camera's yaw and distance the same each frame (`D012_TRACE_STICK_CAMERA`), and the same walk.
    - **What was added.** A camera's input is kept by the fighter that owns it (`CAM_OWNER` against FIELD's two
      fighters), as 4.3 has it; step 2 kept it by the logical pad, the same for the player in a Quick Battle.
@@ -588,6 +592,41 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      deleted.
    - Then the life of 3.5 in turn: Edit and Save data; saving over a slot each way (the other file and its list
      entry gone); both files in one folder; Delete; Convert to AVI; backup, export and import.
+   - **Done 27 November** (uncommitted). What was added (`d012_replay.cpp`): after_load notes the message of each
+     refusal; `install` wraps the save utility's InitStart and GetStatus, and once the load is done (status 3) with
+     a refusal pending, opens the message (PortableKit's game-styled message dialog) and reports "visible" (2) until
+     it is closed; with no window it only logs. `D012_TEST_REPLAY_DAMAGE=newer|crc|bits[,...]` saves `PCREPLAY.BIN`
+     files damaged on purpose, one per save in turn.
+   - **Seen (V).** Data `build/port/data-replay-step5` (a copy of `data-replay-step3`), logs and shots in
+     `build/port/replay-step5` (`step5_run1.log`, `avi_off.err`, `oldport.err`, `step5b.err`):
+     - Refused, each with its message, OK, then back at the Creation menu: a newer version's file ("This replay was
+       made by a newer version. Update to play it.", format 2), a broken track CRC, and a track whose stick bytes
+       give other bits on frame 0 ("This replay can't be played. Its file is damaged." for both). Each was a Save data
+       copy of a good replay made with the switch.
+     - Damaged on disk (one byte of the encrypted `PCREPLAY.BIN` changed): PortableKit's hash check refuses it as
+       any damaged save is, and the game goes back to the Creation menu with no message (the port's check never
+       runs).
+     - Camera Edit, then Save data over a slot holding a `REPLAY.BIN`: `PCREPLAY.BIN` written with the same
+       867-byte track, `REPLAY.BIN` and its list entry gone, the folder passing `portablekit_savedata_tests --check`;
+       decrypted, the camera data count is 1 and the track still matches its key and bits. Played: all 281 moving
+       frames at the live battle's positions (step 4's), with its edited camera.
+     - Save data of an eight-way replay over a `PCREPLAY.BIN` slot: `REPLAY.BIN`, `PCREPLAY.BIN` and its entry gone,
+       the folder passing the check.
+     - Both files in one folder (a `REPLAY.BIN` copied beside a `PCREPLAY.BIN`, not in `PARAM.SFO`): the port reads
+       the listed `PCREPLAY.BIN` and holds its track; the unlisted file is never read.
+     - Delete Replay Data removed a refused `PCREPLAY.BIN` folder whole.
+     - On the build of 26 November (main `7362fa5a` with the analog fixes, no hooks): the `PCREPLAY.BIN` folders are
+       listed like any other; loading one gives "no save data" (`0x80110307`) and the game goes back to the Creation
+       menu with no message; Delete Replay Data removes it.
+     - **Convert to AVI hangs in the port, before and without this work**: choosing a quality and NEXT starts the
+       recording, then the game draws no frame again (the stall watchdog: the audio mixer thread waits on a
+       semaphore) and no file appears under `ms0/VIDEO`. The same with `D012_REPLAY_TRACK=0`, the analog walk off and
+       a plain `REPLAY.BIN` made on 26 November (`avi_off.err`). A `PCREPLAY.BIN` loads for it with its track attached
+       first, as for Play/Edit. Not part of this plan; a separate fix.
+     - Backup, export and import: PortableKit's cover only the profile's save folders (`GameData00`, `GameData01`),
+       never a replay folder, for `REPLAY.BIN` and `PCREPLAY.BIN` alike (`save_transfer.cpp`, by reading). Nothing
+       to do here.
+     - `d012_tests` pass.
 6. **Rollback and online.** The versus self-test, with a replay saved after it; an online battle saved on each copy
    (with the owner there, for the firewall). Both copies' tracks decode the same.
 7. **PPSSPP and the PSP.** On the owner's PPSSPP and on their word, with replays made for the test (not the owner's
