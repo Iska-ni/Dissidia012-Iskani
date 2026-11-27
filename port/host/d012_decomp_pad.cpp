@@ -24,6 +24,7 @@
 #include "d012_replay.hpp"
 
 #include "../decomp/pad_types.h"
+#include "../decomp/replay_types.h"
 
 #include "snapshot.hpp"
 
@@ -282,6 +283,17 @@ float ldf(Guest *g, gaddr address) {
 
 constexpr float kDegrees = 57.29577951f;
 
+// A battle replay's clock (the recorder's +0xBDAC, the player's +0xBDE4), so
+// a walk line of a battle and the same frame of its replay can be matched,
+// rollback's second runs included.
+std::uint32_t replay_clock(Guest *g, std::uint32_t field_offset) {
+    const gaddr field = g_ld32(g, G_BATTLE);
+    if (field == 0u || (field & 0x1FFFFFFFu) < 0x08800000u) return 0u;
+    const gaddr replay = g_ld32(g, field + FIELD_REPLAY);
+    if (replay == 0u || (replay & 0x1FFFFFFFu) < 0x08800000u) return 0u;
+    return g_ld32(g, replay + field_offset);
+}
+
 void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analog) {
     static std::uint64_t calls = 0;
     if (++calls == 1u) {
@@ -323,7 +335,8 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
     }
     const float stick_angle = std::atan2(-analog.y, analog.x) * kDegrees;
     std::printf("[walk] t=%.3f %llu stick=%.1f deg %.2f game=(%.3f,%.3f|%.3f) input=%s %.1f deg -> world=(%.4f,%.4f) "
-                "heading=%.1f pos=(%.3f,%.3f,%.3f) walker=%08X battle=%08X(%08X,%08X state %u mode %u) %s\n",
+                "heading=%.1f pos=(%.3f,%.3f,%.3f) walker=%08X battle=%08X(%08X,%08X state %u mode %u) clock=%u/%u "
+                "%s\n",
                 trace_time(), static_cast<unsigned long long>(calls), stick_angle, analog.magnitude, sx, sy,
                 ldf(g, src + PAD_STICK + 12u), used ? "port" : "game", std::atan2(-iy, ix) * kDegrees, ox, oz,
                 std::atan2(-oz, ox) * kDegrees, ldf(g, walker + 0x30u), ldf(g, walker + 0x34u),
@@ -331,7 +344,8 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x38u) : 0u,
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x3Cu) : 0u,
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x48u) : 0u,
-                g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x4Cu) : 0u, g_walk_refusal);
+                g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x4Cu) : 0u,
+                replay_clock(g, REPLAY_FRAME_TOTAL), replay_clock(g, REPLAY_PLAY_FRAME), g_walk_refusal);
 }
 
 void check_walk(Guest *g, const CallState &in, GuestRegs &);

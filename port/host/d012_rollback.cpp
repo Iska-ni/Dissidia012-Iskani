@@ -20,6 +20,7 @@ struct Test {
     std::uint64_t back = 0;    // K: reads run twice
     std::uint64_t every = 60;  // a save at every this many reads
     bool wrong = false;        // the first run after a save gets player 2's input wrong
+    bool any = false;          // in every battle, not only in versus
     std::shared_ptr<const portablekit::snapshot::State> saved;
     std::uint64_t saved_at = 0;     // the read the state was saved after
     std::uint64_t replayed_to = 0;  // the last read already run twice
@@ -46,11 +47,13 @@ void install() {
     t.back = std::strtoull(text, &end, 10);
     if (end != nullptr && *end == ',') t.every = std::max<std::uint64_t>(1u, std::strtoull(end + 1, &end, 10));
     t.wrong = end != nullptr && std::string(end) == ",wrong";
+    t.any = end != nullptr && std::string(end) == ",any";
     if (t.back == 0u) return;
     if (t.every <= t.back) t.every = t.back + 1u;
     t.on = true;
     std::cout << "[rollback] test: in battle, every " << t.every << " reads, back " << t.back << " reads and again"
-              << (t.wrong ? ", player 2's input wrong the first time" : "") << std::endl;
+              << (t.wrong ? ", player 2's input wrong the first time" : "")
+              << (t.any ? ", in every battle" : ", in versus battles") << std::endl;
 }
 
 void note_pad_read(std::uint64_t read, bool battle) {
@@ -67,6 +70,8 @@ void note_pad_read(std::uint64_t read, bool battle) {
         t.pending_read = read;
     }
 }
+
+bool test_any_battle() { return test().on && test().any; }
 
 bool wrong_input() {
     const Test &t = test();

@@ -629,6 +629,34 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      - `d012_tests` pass.
 6. **Rollback and online.** The versus self-test, with a replay saved after it; an online battle saved on each copy
    (with the owner there, for the firewall). Both copies' tracks decode the same.
+   - **Offline half, 27 November** (uncommitted). Two additions for it, both for tests only: the walk trace's lines
+     carry the replay's clocks (`clock=RECORDER/PLAYER`), so a battle's frame and its replay's are matched by clock,
+     rollback's second runs included; and `D012_ROLLBACK_TEST=K,EVERY,any` runs the self-test in every battle (it
+     ran in versus battles only). Data `build/port/data-replay-step6`, scripts and logs in `build/port/replay-step6`
+     (`step6_live.log`, `step6play.log`, `qbroll_live.log`, `qbplay.log`, `clockmatch.py`). V:
+     - **Local versus with mispredictions** (`D012_ROLLBACK_TEST=8,9,wrong`: a save every 9 reads, 8 back, player 2's
+       stick mirrored on each first run): both players walked by the stick and turned their cameras with the right
+       stick, player 1 attacked to the end. Saved `PCREPLAY.BIN`, 4,431 frames, 3,935 of each fighter's slots
+       written more than once; the bits check passed on every frame for both fighters, so no mispredicted run was
+       left in the track. Decrypted: both sticks present on every frame, both cameras with input (15 and 12 frames).
+       A restore back into the battle's start cleared the track again (logged twice), before its first frame, as
+       meant.
+     - **Its playback cannot be compared**: the game replays a local versus battle's player 2 as the CPU (the
+       set-up keeps slot 1's CPU block, `local-versus.md` 5), so it is another fight from the first frames, with or
+       without a track: player 2 never walked, and player 1 was knocked elsewhere before moving. The versus doc has
+       replays not offered after versus; that holds only with Save Battle Replays Off, and with it On (this test
+       save) the ending offers Save Replay. Not changed here; for the owner.
+     - **Quick Battle under rollback** (`D012_ROLLBACK_TEST=8,9,any`, 721 restores): player 1 walked at 30, 60, a half
+       push and a light push, turned the camera with the right stick and the mouse; the CPU fought to the end. Saved
+       `PCREPLAY.BIN`, 3,666 frames, 3,253 slots written more than once, the bits check passing. Played without the
+       test: every one of the 109 moving frames the battle and the replay both traced at the same position by clock
+       (92 of them run twice in the battle); all 3,666 stick slots swapped in and the 16 camera inputs applied. Two
+       frames only the battle traced are still frames the trace logs once after a walk ends (its flag is not in save
+       states), at their neighbours' positions.
+     - Found: a replay saved while the self-test still saves and restores on the battle's ending gets no title or
+       detail in its `PARAM.SFO` (the save request ran twice; Quick Battle and versus alike). Saves without the test
+       keep them. A test artifact here; whether online rollback reaches the ending is for the online half.
+     - Not run: the online half (two copies, the owner there).
 7. **PPSSPP and the PSP.** On the owner's PPSSPP and on their word, with replays made for the test (not the owner's
    own saves), and a real PSP's replay if the owner has one:
    - A replay made on PPSSPP loads in the port and plays the same fight.
