@@ -100,6 +100,8 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_harness.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_bgm.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_pad.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_track.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bgm_playlist.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bloom.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_camera.cpp"
@@ -525,6 +527,8 @@ target_sources(d012_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_battle_
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_where.cpp"
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_dlc_packs_plan.cpp"
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_manikin_rules.cpp"
+                                  # The replay track's format and checks (they need no guest).
+                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_track.cpp"
                                   # The cheat engine, to run the battle cheats' codes.
                                   "${D012_PORTABLEKIT_DIR}/host/cheats/cwcheat.cpp")
 # The builder of Bartz's original moves: its tests need no game files.

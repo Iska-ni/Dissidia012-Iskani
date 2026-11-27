@@ -1,0 +1,478 @@
+From e733cc10c2d982c0e48c6337db58380120eb7525 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 13:26:02 +1030
+Subject: [PATCH] Save data: a profile may choose the file a save keeps
+
+GameProfile::save_files (host/save_data/save_file_hooks.hpp) gives a port
+three optional hooks over a game's save and load, for a port that stores more
+than the game gives:
+
+- before_save may rename the data file, add to its plaintext, and name
+  another data file of the save that it replaces;
+- file_to_load picks the file to read from those the save holds;
+- after_load sees the whole plaintext read and may refuse it, which the game
+  is told as a broken save.
+
+write_save takes the file it replaces: that file's PARAM.SFO entry goes, and
+once PARAM.SFO is written the file goes too, so a save never lists a file it
+does not hold. held_files lists a save's data files (PARAM.SFO's list when
+encrypted, the folder's files when plain); write_game_save and load_game_save
+are the save and load as the hooks shape them. With no hooks, every save and
+load is the game's file, byte for byte as before.
+
+A file the profile chose is not taken for one an older build padded, and its
+length beyond the game's buffer is not reported: it holds that on purpose.
+
+Tested: portablekit_savedata_tests (Windows, MSVC), 14 new checks: no hooks
+leaving saves as before, a rename with data added and the game's file and
+entry gone, the hooks' choice on load and the whole file after it, a
+refusal, back to the game's file, a file in the folder but not listed, a
+name a PSP cannot hold, and a plain save. Built into Dissidia 012's port (Windows, clang), whose
+replays use it; a renamed save checked with portablekit_savedata_tests
+--check. Not built: portablekit_host_check, which stops on MSVC in
+host/overlays.cpp (min/max from windows.h), a file this does not touch. Not
+run: Linux, Android.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/hle/hle_savedata.cpp          |  19 ++++-
+ host/profile.hpp                   |   4 +
+ host/save_data/save_file_hooks.hpp |  34 ++++++++
+ host/save_data/savedata_store.cpp  |  97 +++++++++++++++++++++-
+ host/save_data/savedata_store.hpp  |  27 ++++++-
+ tests/savedata_tests.cpp           | 124 +++++++++++++++++++++++++++++
+ 6 files changed, 298 insertions(+), 7 deletions(-)
+ create mode 100644 host/save_data/save_file_hooks.hpp
+
+diff --git a/host/hle/hle_savedata.cpp b/host/hle/hle_savedata.cpp
+index d506e7c..3309785 100644
+--- a/host/hle/hle_savedata.cpp
++++ b/host/hle/hle_savedata.cpp
+@@ -239,7 +239,12 @@ std::uint32_t do_load(psprecomp::GuestMemory &memory, std::uint32_t params, cons
+     const std::uint32_t capacity = memory.load32(params + param::kDataBufSize);
+     if (files.game_name.empty() || files.file_name.empty() || buffer == 0u) return result::kLoadParam;
+ 
+-    const auto loaded = savedata::load_save(state().memory_stick, files);
++    // The profile may choose the file (GameProfile::save_files).
++    std::string file_read;
++    bool renamed = false;
++    const auto loaded = savedata::load_game_save(state().memory_stick, files, game().save_files, &file_read, &renamed);
++    if (renamed)
++        std::cerr << "[savedata] the port reads " << file_read << " in place of " << files.file_name << "\n";
+     if (loaded.status == savedata::LoadStatus::NoData) {
+         std::cerr << "[savedata] no save data in " << savedata::save_folder(state().memory_stick, files).string() << "\n";
+         return result::kLoadNoData;
+@@ -262,9 +267,11 @@ std::uint32_t do_load(psprecomp::GuestMemory &memory, std::uint32_t params, cons
+     // Earlier builds padded an encrypted file with zeros to a multiple of 16
+     // bytes, so a buffer the size the game saved leaves up to 15 zero bytes
+     // behind. Only data that does not fit is worth saying.
+-    const bool padded = data.size() > capacity && data.size() - capacity < 16u && data.size() % 16u == 0u &&
++    // A file the profile chose holds what it holds on purpose: neither said
++    // nor written again.
++    const bool padded = !renamed && data.size() > capacity && data.size() - capacity < 16u && data.size() % 16u == 0u &&
+                         std::all_of(data.begin() + capacity, data.end(), [](std::uint8_t b) { return b == 0u; });
+-    if (data.size() > capacity && !padded)
++    if (data.size() > capacity && !padded && !renamed)
+         std::cerr << "[savedata] " << files.file_name << " holds " << data.size() << " bytes; the buffer takes "
+                   << capacity << "\n";
+     // PPSSPP and a PSP refuse such a file, longer than the buffer the game
+@@ -302,11 +309,15 @@ std::uint32_t do_save(psprecomp::GuestMemory &memory, std::uint32_t params, cons
+     contents.pic1 = read_file_data(memory, params + param::kPic1);
+     contents.snd0 = read_file_data(memory, params + param::kSnd0);
+ 
++    // The profile may rename the file and add to it (GameProfile::save_files).
+     std::string error;
+-    if (!savedata::write_save(state().memory_stick, files, contents, error)) {
++    std::string file_written;
++    if (!savedata::write_game_save(state().memory_stick, files, contents, game().save_files, error, &file_written)) {
+         std::cerr << "[savedata] save failed: " << error << "\n";
+         return result::kSaveAccessError;
+     }
++    if (file_written != files.file_name)
++        std::cerr << "[savedata] the port wrote " << file_written << " in place of " << files.file_name << "\n";
+     std::cerr << "[savedata] saved " << size << " bytes to " << savedata::save_folder(state().memory_stick, files).string()
+               << (files.key ? " (encrypted)" : "") << "\n";
+     return result::kOk;
+diff --git a/host/profile.hpp b/host/profile.hpp
+index 5569ff3..d5007ee 100644
+--- a/host/profile.hpp
++++ b/host/profile.hpp
+@@ -13,6 +13,7 @@
+ 
+ #include "input/bindings.hpp"
+ #include "input/button_prompts.hpp"
++#include "save_data/save_file_hooks.hpp"
+ 
+ #include <array>
+ #include <cstddef>
+@@ -350,6 +351,9 @@ struct GameProfile {
+     // --- Save data ---------------------------------------------------------
+     const char *save_game_name;             // the main folder, e.g. "ULJM05800"
+     std::span<const SaveFolder> save_folders;
++    // Which file a save of the game's keeps, for a port that stores more than
++    // the game gives (savedata::SaveFileHooks). All null: the game's files.
++    savedata::SaveFileHooks save_files{};
+ 
+     // --- What the player is called -----------------------------------------
+     // How the interface names the name the game asks for: "Hunter name".
+diff --git a/host/save_data/save_file_hooks.hpp b/host/save_data/save_file_hooks.hpp
+new file mode 100644
+index 0000000..0dfb0fa
+--- /dev/null
++++ b/host/save_data/save_file_hooks.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++
++// GameProfile::save_files, used by savedata_store.hpp's write_game_save and
++// load_game_save. In a header of its own, with nothing but the standard
++// library, so that profile.hpp can hold it without the save-data code.
++#include <cstdint>
++#include <span>
++#include <string>
++#include <vector>
++
++namespace portablekit::savedata {
++
++// A port's say over which file a game's save keeps (GameProfile::save_files),
++// for a port that stores more than the game gives. Each may be null; with all
++// three null every save is the file the game names, as on a PSP. `folder` is
++// the save's folder name (the game name and the save name).
++struct SaveFileHooks {
++    // Before a save is written: `file` (the name the game gave) may be renamed
++    // and `data` (the plaintext) added to, and `replaces` may name another
++    // data file of the save that goes once this one is written (write_save).
++    void (*before_save)(const std::string &folder, std::string &file, std::vector<std::uint8_t> &data,
++                        std::string &replaces) = nullptr;
++    // Before a load: the file to read, from the files the save holds
++    // (held_files). Empty keeps the game's name.
++    std::string (*file_to_load)(const std::string &folder, const std::string &file,
++                                const std::vector<std::string> &held) = nullptr;
++    // After a load: the whole plaintext of the file read (the game gets as
++    // much as its buffer takes). False refuses it: the game is told the save
++    // is broken, and `reason` is logged.
++    bool (*after_load)(const std::string &folder, const std::string &file, std::span<const std::uint8_t> data,
++                       std::string &reason) = nullptr;
++};
++
++} // namespace portablekit::savedata
+diff --git a/host/save_data/savedata_store.cpp b/host/save_data/savedata_store.cpp
+index f09c4fa..c1733d7 100644
+--- a/host/save_data/savedata_store.cpp
++++ b/host/save_data/savedata_store.cpp
+@@ -138,7 +138,7 @@ LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles
+ }
+ 
+ bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &files, const SaveContents &contents,
+-                std::string &error) {
++                std::string &error, std::string_view replaces) {
+     const auto folder = save_folder(memory_stick, files);
+     std::error_code ec;
+     std::filesystem::create_directories(folder, ec);
+@@ -155,6 +155,14 @@ bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &file
+         if (const auto *list = previous->binary("SAVEDATA_FILE_LIST"); list != nullptr)
+             std::copy_n(list->begin(), std::min(list->size(), file_list.size()), file_list.begin());
+     }
++    // The file this one replaces is no longer listed.
++    if (!replaces.empty()) {
++        for (std::size_t offset = 0; offset < file_list.size(); offset += kFileListEntrySize) {
++            const std::string name(reinterpret_cast<const char *>(&file_list[offset]),
++                                   strnlen(reinterpret_cast<const char *>(&file_list[offset]), kFileListNameSize));
++            if (name == replaces) std::fill_n(file_list.begin() + static_cast<std::ptrdiff_t>(offset), kFileListEntrySize, 0u);
++        }
++    }
+ 
+     std::vector<std::uint8_t> stored;
+     if (files.key) {
+@@ -216,9 +224,96 @@ bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &file
+         error = "cannot write PARAM.SFO";
+         return false;
+     }
++    // Last: a save cut short before here leaves the replaced file unlisted,
++    // and an encrypted save's unlisted file is never read (held_files).
++    if (!replaces.empty() && replaces != files.file_name) {
++        std::filesystem::remove(folder / std::string(replaces), ec);
++        if (ec) {
++            error = "cannot remove " + std::string(replaces) + ": " + ec.message();
++            return false;
++        }
++    }
+     return true;
+ }
+ 
++std::vector<std::string> held_files(const std::filesystem::path &memory_stick, const SaveFiles &files) {
++    std::vector<std::string> names;
++    if (!save_exists(memory_stick, files)) return names;
++    const auto folder = save_folder(memory_stick, files);
++    const auto sfo_bytes = read_file(folder / kParamSfo);
++    const auto sfo = sfo_bytes ? ParamSfo::parse(*sfo_bytes) : std::nullopt;
++    const auto *params = sfo ? sfo->binary("SAVEDATA_PARAMS") : nullptr;
++    const bool encrypted = params != nullptr && params->size() > kParamsFlagsOffset && (*params)[kParamsFlagsOffset] != 0u;
++    if (encrypted) {
++        const auto *list = sfo->binary("SAVEDATA_FILE_LIST");
++        if (list == nullptr) return names;
++        for (std::size_t offset = 0; offset + kFileListEntrySize <= list->size(); offset += kFileListEntrySize) {
++            std::string name;
++            for (std::size_t i = 0; i < kFileListNameSize && (*list)[offset + i] != 0u; ++i)
++                name.push_back(static_cast<char>((*list)[offset + i]));
++            if (!name.empty()) names.push_back(name);
++        }
++        return names;
++    }
++    std::error_code ec;
++    for (const auto &entry : std::filesystem::directory_iterator(folder, ec)) {
++        const std::string name = entry.path().filename().string();
++        if (entry.is_regular_file(ec) && data_file_name(name)) names.push_back(name);
++    }
++    std::sort(names.begin(), names.end());
++    return names;
++}
++
++bool data_file_name(std::string_view name) {
++    if (name.empty() || name.size() >= kFileListNameSize) return false;
++    for (const char c : name)
++        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return false;
++    for (const char *taken : {kParamSfo, "ICON0.PNG", "ICON1.PMF", "PIC1.PNG", "SND0.AT3"})
++        if (name == taken) return false;
++    return name != "." && name != "..";
++}
++
++bool write_game_save(const std::filesystem::path &memory_stick, SaveFiles files, SaveContents contents,
++                     const SaveFileHooks &hooks, std::string &error, std::string *file_used) {
++    std::string replaces;
++    if (hooks.before_save != nullptr) {
++        std::string file = files.file_name;
++        hooks.before_save(files.game_name + files.save_name, file, contents.data, replaces);
++        if (file != files.file_name) {
++            if (data_file_name(file)) {
++                files.file_name = file;
++            } else {
++                error = "the port named the save's file \"" + file + "\", which a PSP cannot hold";
++                return false;
++            }
++        }
++        if (!replaces.empty() && (!data_file_name(replaces) || replaces == files.file_name)) replaces.clear();
++    }
++    if (file_used != nullptr) *file_used = files.file_name;
++    return write_save(memory_stick, files, contents, error, replaces);
++}
++
++LoadResult load_game_save(const std::filesystem::path &memory_stick, SaveFiles files, const SaveFileHooks &hooks,
++                          std::string *file_used, bool *renamed) {
++    const std::string asked = files.file_name;
++    if (hooks.file_to_load != nullptr) {
++        const std::string chosen =
++            hooks.file_to_load(files.game_name + files.save_name, files.file_name, held_files(memory_stick, files));
++        if (!chosen.empty() && data_file_name(chosen)) files.file_name = chosen;
++    }
++    if (file_used != nullptr) *file_used = files.file_name;
++    if (renamed != nullptr) *renamed = files.file_name != asked;
++    LoadResult loaded = load_save(memory_stick, files);
++    if (loaded.status == LoadStatus::Ok && hooks.after_load != nullptr) {
++        std::string reason;
++        if (!hooks.after_load(files.game_name + files.save_name, files.file_name, loaded.contents.data, reason)) {
++            loaded.status = LoadStatus::Broken;
++            loaded.reason = "the port refused " + files.file_name + (reason.empty() ? std::string{} : ": " + reason);
++        }
++    }
++    return loaded;
++}
++
+ bool delete_save(const std::filesystem::path &memory_stick, const SaveFiles &files) {
+     std::error_code ec;
+     const auto removed = std::filesystem::remove_all(save_folder(memory_stick, files), ec);
+diff --git a/host/save_data/savedata_store.hpp b/host/save_data/savedata_store.hpp
+index ff3e769..e4a83eb 100644
+--- a/host/save_data/savedata_store.hpp
++++ b/host/save_data/savedata_store.hpp
+@@ -4,11 +4,14 @@
+ //   <ms0>/PSP/SAVEDATA/<gameName><saveName>/PARAM.SFO, ICON0.PNG, ..., <fileName>
+ // so a folder can be copied to or from a real memory stick unchanged.
+ #include "save_data/aes128.hpp"
++#include "save_data/save_file_hooks.hpp"
+ 
+ #include <cstdint>
+ #include <filesystem>
+ #include <optional>
++#include <span>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ namespace portablekit::savedata {
+@@ -46,9 +49,29 @@ struct LoadResult {
+ 
+ [[nodiscard]] bool save_exists(const std::filesystem::path &memory_stick, const SaveFiles &files);
+ [[nodiscard]] LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles &files);
+-// Writes the folder; returns false with `error` set on failure.
++// Writes the folder; returns false with `error` set on failure. `replaces`
++// names another data file of the save: its PARAM.SFO entry goes, and once
++// PARAM.SFO is written the file goes too.
+ bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &files, const SaveContents &contents,
+-                std::string &error);
++                std::string &error, std::string_view replaces = {});
++
++// The data files a save holds: those its PARAM.SFO lists when it is
++// encrypted, or else the files in its folder that are not PARAM.SFO or the
++// pictures and sound. Empty when there is no save.
++[[nodiscard]] std::vector<std::string> held_files(const std::filesystem::path &memory_stick, const SaveFiles &files);
++
++// Whether a name can be a save's data file: 1 to 12 characters of A-Z, 0-9,
++// '.', '_' and '-', and not PARAM.SFO or the pictures and sound.
++[[nodiscard]] bool data_file_name(std::string_view name);
++
++// A game's save and load as the hooks shape them: write_save and load_save
++// with the file the hooks choose. `file_used` gets the data file's name, and
++// `renamed` whether it is not the game's.
++bool write_game_save(const std::filesystem::path &memory_stick, SaveFiles files, SaveContents contents,
++                     const SaveFileHooks &hooks, std::string &error, std::string *file_used = nullptr);
++[[nodiscard]] LoadResult load_game_save(const std::filesystem::path &memory_stick, SaveFiles files,
++                                        const SaveFileHooks &hooks, std::string *file_used = nullptr,
++                                        bool *renamed = nullptr);
+ bool delete_save(const std::filesystem::path &memory_stick, const SaveFiles &files);
+ 
+ // Total size of the folder's files in bytes, 0 when it does not exist.
+diff --git a/tests/savedata_tests.cpp b/tests/savedata_tests.cpp
+index fa8788a..48a3f80 100644
+--- a/tests/savedata_tests.cpp
++++ b/tests/savedata_tests.cpp
+@@ -444,6 +444,129 @@ void test_export_encrypts_plain_save() {
+     std::filesystem::remove_all(target);
+ }
+ 
++// A port that keeps a longer file under another name (SaveFileHooks), as a
++// port may keep more than the game gives: NEW.BIN with 8 bytes added in place
++// of the game's DATA.BIN, when the data starts with 0x77.
++std::string hook_last_load;
++std::vector<std::string> hook_held;
++bool hook_refuse = false;
++
++void hook_before_save(const std::string &, std::string &file, std::vector<std::uint8_t> &data, std::string &replaces) {
++    if (data.empty() || data[0] != 0x77u) {
++        replaces = "NEW.BIN";
++        return;
++    }
++    file = "NEW.BIN";
++    data.insert(data.end(), 8u, 0xEEu);
++    replaces = "DATA.BIN";
++}
++
++std::string hook_file_to_load(const std::string &, const std::string &file, const std::vector<std::string> &held) {
++    hook_held = held;
++    if (std::find(held.begin(), held.end(), file) != held.end()) return {};
++    return std::find(held.begin(), held.end(), "NEW.BIN") != held.end() ? "NEW.BIN" : std::string{};
++}
++
++bool hook_after_load(const std::string &, const std::string &file, std::span<const std::uint8_t> data,
++                     std::string &reason) {
++    hook_last_load = file + ":" + std::to_string(data.size());
++    if (hook_refuse) reason = "refused by the test";
++    return !hook_refuse;
++}
++
++void test_save_file_hooks() {
++    const auto root = std::filesystem::temp_directory_path() / "portablekit_savedata_hook_tests";
++    std::filesystem::remove_all(root);
++    SaveFiles files;
++    files.game_name = "TEST00000";
++    files.save_name = "HOOK";
++    files.file_name = "DATA.BIN";
++    files.key = block("0102030405060708090a0b0c0d0e0f10");
++    const auto folder = root / "PSP" / "SAVEDATA" / "TEST00000HOOK";
++    SaveContents plain_save;
++    plain_save.data = std::vector<std::uint8_t>(1000u, 0x11u);
++    plain_save.title = "Title";
++    SaveContents longer = plain_save;
++    std::fill(longer.data.begin(), longer.data.end(), 0x77u);
++    std::string error;
++    std::string used;
++
++    // No hooks: the game's file, as before.
++    const SaveFileHooks none{};
++    check(write_game_save(root, files, plain_save, none, error, &used) && used == "DATA.BIN",
++          "with no hook a save keeps the game's file");
++    const auto unhooked = load_game_save(root, files, none, &used);
++    check(unhooked.status == LoadStatus::Ok && unhooked.contents.data == plain_save.data && used == "DATA.BIN",
++          "with no hook a save loads the game's file");
++    check(held_files(root, files) == std::vector<std::string>{"DATA.BIN"}, "PARAM.SFO lists the game's file");
++
++    // The hook renames the file and adds to it; the game's file and its entry go.
++    const SaveFileHooks hooks{hook_before_save, hook_file_to_load, hook_after_load};
++    check(write_game_save(root, files, longer, hooks, error, &used) && used == "NEW.BIN", "a hook renames a save");
++    check(std::filesystem::exists(folder / "NEW.BIN") && !std::filesystem::exists(folder / "DATA.BIN"),
++          "the file it replaces is removed");
++    check(held_files(root, files) == std::vector<std::string>{"NEW.BIN"}, "and is no longer listed");
++    check(load_game_save(root, files, none).status == LoadStatus::NoData,
++          "with no hook the renamed save is no data, as a PSP finds it");
++    bool renamed = false;
++    const auto hooked = load_game_save(root, files, hooks, &used, &renamed);
++    check(hooked.status == LoadStatus::Ok && renamed && used == "NEW.BIN" && hooked.contents.data.size() == 1008u &&
++              hooked.contents.data[1000] == 0xEEu,
++          "the hook's file loads whole, with what it added");
++    check(hook_last_load == "NEW.BIN:1008", "after the load the hook sees the whole file");
++
++    // A refusal is broken data.
++    hook_refuse = true;
++    const auto refused = load_game_save(root, files, hooks);
++    check(refused.status == LoadStatus::Broken && refused.reason.find("refused by the test") != std::string::npos,
++          "a hook that refuses a load gives broken data");
++    hook_refuse = false;
++
++    // Back to the game's file: the renamed one goes.
++    check(write_game_save(root, files, plain_save, hooks, error, &used) && used == "DATA.BIN" &&
++              std::filesystem::exists(folder / "DATA.BIN") && !std::filesystem::exists(folder / "NEW.BIN") &&
++              held_files(root, files) == std::vector<std::string>{"DATA.BIN"},
++          "saving the game's file again removes the hook's");
++    const auto back = load_game_save(root, files, hooks, &used, &renamed);
++    check(back.status == LoadStatus::Ok && !renamed && used == "DATA.BIN" && back.contents.data == plain_save.data,
++          "and the game's file loads");
++
++    // A file that is in the folder but not listed is not held: a save cut
++    // short after its new file was written.
++    {
++        std::ofstream stray(folder / "NEW.BIN", std::ios::binary);
++        stray << "not listed";
++    }
++    check(held_files(root, files) == std::vector<std::string>{"DATA.BIN"}, "an unlisted file is not held");
++    const auto stray_load = load_game_save(root, files, hooks, &used);
++    check(stray_load.status == LoadStatus::Ok && used == "DATA.BIN", "and is not read");
++
++    // A name a PSP cannot hold is refused, and nothing is written.
++    const SaveFileHooks bad{[](const std::string &, std::string &file, std::vector<std::uint8_t> &, std::string &) {
++                                file = "../ESCAPE.BIN";
++                            },
++                            nullptr, nullptr};
++    SaveFiles other = files;
++    other.save_name = "BAD";
++    check(!write_game_save(root, other, plain_save, bad, error) && !save_exists(root, other),
++          "a hook's bad file name writes nothing");
++    check(data_file_name("REPLAY.BIN") && data_file_name("PCREPLAY.BIN") && !data_file_name("PARAM.SFO") &&
++              !data_file_name("a.bin") && !data_file_name("TOOLONGNAME.BIN") && !data_file_name(""),
++          "data file names are a PSP's");
++
++    // A save kept plain (no console keys): the folder's files are held.
++    SaveFiles plain_files = files;
++    plain_files.save_name = "PLAIN";
++    plain_files.key.reset();
++    check(write_game_save(root, plain_files, longer, hooks, error, &used) && used == "NEW.BIN" &&
++              held_files(root, plain_files) == std::vector<std::string>{"NEW.BIN"},
++          "a plain save holds the folder's files");
++    const auto plain_load = load_game_save(root, plain_files, hooks, &used);
++    check(plain_load.status == LoadStatus::Ok && used == "NEW.BIN" && plain_load.contents.data.size() == 1008u,
++          "and a plain save's renamed file loads");
++    std::filesystem::remove_all(root);
++}
++
+ int main(int argc, char **argv) {
+     if (argc >= 5 && std::string(argv[1]) == "--check")
+         return check_save(argv[2], argv[3], argv[4], argc >= 6 ? argv[5] : nullptr);
+@@ -452,6 +575,7 @@ int main(int argc, char **argv) {
+     test_param_sfo();
+     test_encryption();
+     test_store();
++    test_save_file_hooks();
+     test_transfer();
+     test_export_encrypts_plain_save();
+     std::printf("%d failure(s)\n", failures);
+-- 
+2.53.0.windows.1
+

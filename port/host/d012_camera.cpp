@@ -31,6 +31,7 @@
 #include "d012_decomp_pad.hpp"
 #include "d012_input.hpp"
 #include "d012_net.hpp"
+#include "d012_replay.hpp"
 #include "d012_versus.hpp"
 
 #include "../decomp/battle_camera.h"
@@ -304,7 +305,7 @@ struct Look {
 // the sensitivity; the local player's sizes the mouse's push. `free`: the
 // free camera's update, where the mouse turns it directly (`look`); in
 // lock-on it pushes the stick.
-bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, float &closer, Look &look) {
+bool camera_stick_input(Guest *g, gaddr camera, float full, bool free, float &turn, float &closer, Look &look) {
     const int player = local_camera(g, camera);
     if (player < 0) return false;
     const auto player_flags = [&]() {
@@ -387,6 +388,19 @@ bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, fl
     if (flip_x) look.yaw = -look.yaw;
     if (flip_y) look.closer = -look.closer;
     return true;
+}
+
+// What the right stick and the mouse ask of this camera, and, while a battle
+// is recorded, that input kept with the replay (d012_replay.cpp): every
+// update of a camera the port drives, with or without input, so a frame run
+// again after a rollback writes its slot again.
+bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, float &closer, Look &look) {
+    const bool input = camera_stick_input(g, camera, full, free, turn, closer, look);
+    if (replay::track_on()) {
+        const int player = local_camera(g, camera);
+        if (player >= 0) replay::camera_input(g, player, input, turn, closer, look.yaw, look.closer);
+    }
+    return input;
 }
 
 // battle 0x08B3B4FC: the camera's time step, in 1/60 s (2.0 at 30 Hz).
@@ -618,6 +632,10 @@ struct Install {
 } // namespace
 
 bool enabled() { return options().enabled; }
+
+bool mouse_enabled() { return options().enabled && options().mouse; }
+
+float follow_degrees() { return follow_zone_on() ? options().follow_dead_zone : 0.0f; }
 
 void add_mouse(std::uint8_t &x, std::uint8_t &y) {
     namespace pk = portablekit::camera;

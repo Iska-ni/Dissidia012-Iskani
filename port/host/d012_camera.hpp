@@ -19,6 +19,11 @@ namespace d012::camera {
 
 // False with D012_NO_RIGHT_STICK_CAMERA=1: the game's own camera, untouched.
 [[nodiscard]] bool enabled();
+// Whether the mouse turns the camera (D012_NO_MOUSE_CAMERA=1: not), and the
+// camera follow's dead zone in degrees each side (0: the game's follow), for
+// the rules a replay's track records (d012_replay.cpp).
+[[nodiscard]] bool mouse_enabled();
+[[nodiscard]] float follow_degrees();
 // Adds the mouse's motion since the last call to player 1's right stick,
 // given as a pad sample's bytes 10 and 11: the push a camera update gets
 // from it, sized by the local camera (d012_camera.cpp, "The mouse"). Once

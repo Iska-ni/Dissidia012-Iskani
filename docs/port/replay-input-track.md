@@ -433,12 +433,18 @@ These are runtime traces at the start of the steps, not mapping:
 1. **Step 2.** In a recorded battle, per frame: the dead-zone calls for each fighter's pad and the clock each sees.
    One slot a frame, none missing between the first recorded frame and the stop, as many as `+0xBDAC`. Then the bits
    check against the walk traces of `analog-movement.md` 8.2 (the part of step 1 left over).
+   **Seen (V, 27 November):** in three battles (4,028, 3,251 and 2,840 frames) every frame's stick slot was written,
+   each once but slot 0, which the polls before the first recorded frame write again (as meant). The bits check passed
+   on every frame of the analog battles: the four-bit rule holds. The CPU's pad gets 127.5 and is not present.
 2. **Step 3.** In a playback: one injection call per fighter a frame, at `+0xBDE4` for that frame, and the real poll
    that also runs does not undo the swap. After Play from beginning the track attaches again (the map left this
    restart path open, its section 6 step 4).
 3. **Step 4.** A fighter's camera update runs once a frame in battle, both recording and playing, and sees the clock
    at the same point of the frame both times. The fighters' cameras run their free and lock-on hooks during a
    playback, whichever camera the replay shows.
+   **Seen so far (V, recording only):** the player's camera wrote one slot a frame from about frame 400 on, never
+   twice; the first 400 or so frames were not the port's to drive (`local_camera`). 30 frames of the right stick
+   were kept. The playback half is step 4's.
 
 If one of these fails, the fallback of 3.5 still stands: overrides of the recorder and the player.
 
@@ -451,7 +457,7 @@ Little-endian, after the 48,800 bytes of the native part:
 | magic | 4 | `PCRT` |
 | format version | 2 | this layout |
 | rules version | 2 | the walk and camera maths (3.7) |
-| rules | 4 + 4 + 4 | switches (analog walk, right-stick camera, mouse camera), the radial dead zone, the follow zone's degrees |
+| rules | 4 × 4 | switches (analog walk, right-stick camera, mouse camera), the radial dead zone, the follow zone's degrees, the game's own dead zone (the pad manager's `+0x258`, 100), which the bits check uses |
 | key | 8 | 3.3 |
 | frames | 4 | the recorder's clock at the save (`+0xBDAC`) |
 | identity | 2 + n | what else must match (3.1's proposal); empty for now |
@@ -472,9 +478,9 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
    - No code sends a replay anywhere (I, static): Communications Mode records and saves it locally, as any battle.
    - The recorder, the player, the task and the save code are matched C there, with `replay_types.h` for the
      object. `RawPad_inject` is a near miss.
-   - Not yet: the four-bit rule checked against the walk traces of `analog-movement.md` 8.2, which step 2's tests
-     can do.
-2. **Record and save, no playback.**
+   - The four-bit rule was checked in step 2 (4.2).
+2. **Record and save, no playback. Done 27 November** (uncommitted; build `tools/local/port/build-d012-replay`,
+   PortableKit worktree `PortableKit-replay`, branch `replay-track`):
    - PortableKit: the three hook points, removing a file with its list entry, and the list's names. In
      `savedata_tests`: a renamed file with data added; the replaced file and its entry gone once `PARAM.SFO` is
      written; the load of a named file; a file not listed is not read; a refusal gives `0x80110306`; and with no
@@ -485,6 +491,23 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
    - Done when a scripted analog battle (8.2's walks) saves a `PCREPLAY.BIN` whose track decodes and passes the bits
      check on every frame, and whose native part is byte for byte the `REPLAY.BIN` the same battle saves with the
      switch off. A battle walked with the D-pad still saves a `REPLAY.BIN`.
+   - **Seen (V).** Data `build/port/data-replay-track`, Quick Battle Lightning against Lightning, Crystal World,
+     `D012_REPLAY_TRACK=1`, `D012_SMOOTH_STICK_BATTLE=1`; scripts and logs in `build/port/replay-track`:
+     - The analog battle (30 and 60 degrees, a 0.45 push at 20, -160, 30 frames of the right stick) saved
+       `ULUS10566Replay04/PCREPLAY.BIN`, 49,194 bytes, a 378-byte track, listed alone in `PARAM.SFO` with its hash
+       (`portablekit_savedata_tests --check`). Decrypted, `d012_tests --replay-track` found the game's part a
+       replay of 4,028 frames with the CRC-32 the save logged for the buffer the game gave (`146AA7C6`), the track's
+       key matching it, the bits check passing on every frame and the 30 frames of camera input.
+     - The game's part was checked against the buffer the game handed to the save, not against a second run with the
+       switch off: two runs of a battle are not the same battle.
+     - A rematch with no stick saved over that slot: `REPLAY.BIN`, 48,816 bytes, its plaintext's CRC-32 the logged
+       buffer's (`AA9A89FC`); `PCREPLAY.BIN` and its entry gone. ("The game's own bits replay it": a battle with the
+       stick left alone stands for the D-pad one.)
+     - A third, analog again, saved over the `REPLAY.BIN`: `PCREPLAY.BIN` back, `REPLAY.BIN` and its entry gone.
+     - The save list showed the `PCREPLAY.BIN` slot like any other (date, fighters, stage, length).
+     - `portablekit_savedata_tests` (14 new checks) and `d012_tests` (the track's) pass. Not built:
+       `portablekit_host_check`, which stops on MSVC in `host/overlays.cpp` (Windows' `min`/`max`), a file this
+       does not touch.
 3. **Load and play the left stick.**
    - The before-load and after-load points, the attach, the swap, and `walk_stick`.
    - Done when 8.2's runs, replayed, walk as recorded frame for frame (`D012_TRACE_WALK`'s positions the same) and
@@ -509,8 +532,9 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
    - A port `REPLAY.BIN` loads and plays there.
    - A `PCREPLAY.BIN` folder there: whether it is listed, what the load shows, that nothing crashes, and that it can
      be deleted.
-8. **Then** the analog walk in battle by default, with 8.7's half-push choice, and the track on by default. The Linux
-   and Android builds take the PortableKit patch like the others, and `d012_tests` run on the Linux build too.
+8. **Then** the analog walk in battle by default (the half push as it is: the owner's choice in 8.7), and the track on
+   by default. The Linux and Android builds take the PortableKit patch like the others, and `d012_tests` run on the
+   Linux build too.
 
 ## 5. Open questions
 

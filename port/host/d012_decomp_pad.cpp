@@ -21,6 +21,7 @@
 
 #include "d012_decomp_harness.hpp"
 #include "d012_decomp_pad.hpp"
+#include "d012_replay.hpp"
 
 #include "../decomp/pad_types.h"
 
@@ -107,6 +108,8 @@ void run_dead_zone_smooth(Guest *g, const CallState &in, GuestRegs &out) {
     if (verifying() && stick_pushed(g, a(in, 1)))
         verify_probe("pad_apply_dead_zone (stick pushed)", F_PAD_APPLY_DEAD_ZONE, Returns::Integer64, run_dead_zone, in,
                      args_of(in));
+    // The bytes this call reads, kept with a battle's replay (d012_replay.cpp).
+    replay::dead_zone_call(g, a(in, 0), a(in, 1));
     run_dead_zone(g, in, out);
     Stick &s = sticks()[a(in, 0)];
     std::memcpy(s.game.data(), g_ptr(g, a(in, 0), 16), 16);
