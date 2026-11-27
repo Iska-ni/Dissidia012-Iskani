@@ -1006,6 +1006,10 @@ int run(const Options &options) {
 
 } // namespace
 
+// What run_here and run_in_app return with check_only when the code must be
+// made again.
+int needs_compile_code() { return kNeedsCompile; }
+
 #if defined(PORTABLEKIT_ANDROID_APP)
 // The Android app's compile (host/d012_device_compile.cpp): the same steps,
 // with the app's paths (find_paths). 0: up to date or compiled;
@@ -1025,8 +1029,6 @@ int run_in_app(bool check_only, std::function<void(const std::string &, unsigned
     g_stop = nullptr;
     return code;
 }
-
-int needs_compile_code() { return kNeedsCompile; }
 #else
 // The same steps as --compile-game, in this process, with the progress given
 // to `listener`: for a copy that updated itself from the menu

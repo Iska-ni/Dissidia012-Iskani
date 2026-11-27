@@ -9,7 +9,7 @@ all named with the version in `tools/port/release-version.txt`:
 | File | For | Made by |
 |---|---|---|
 | `Dissidia012-PC-<version>-Windows-x64-Setup.exe` | Windows, the setup wizard (see below the table) | `tools/port/package_installer.py` |
-| `Dissidia012-PC-<version>-Windows-x64.zip` | Windows through [RecompLauncher](https://recomplauncher.com/game/dissidia012-pc): the same files, `recomplauncher.json` at the top | `tools/port/package_installer.py` |
+| `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | Windows, the portable version, which [RecompLauncher](https://recomplauncher.com/game/dissidia012-pc) installs too: the same files, `recomplauncher.json` at the top | `tools/port/package_installer.py` |
 | `Dissidia012-Setup-<version>-x86_64.AppImage` | Linux and the Steam Deck | `tools/port/linux_setup.sh` (WSL) |
 | `Dissidia012-BgmMaker-<version>-x86_64.AppImage` | the Battle BGM Maker on Linux and the Steam Deck, on its own | `tools/port/linux_bgm_maker.sh` (WSL) |
 | `Dissidia012-<version>-Android-arm64.apk` | Android 10 and later, arm64 | `tools/port/android_build.sh --release` (WSL) |
@@ -77,9 +77,13 @@ Tests:
 - The zip: unpacked, `D012Native.exe --prepare --game <iso>` prints `progress` lines and ends in a compiled game
   (it is a windowed program: from PowerShell, `Start-Process -Wait -RedirectStandardOutput`, since `&` does not
   wait for it and its output is lost);
-  `--game <iso>` starts it. The first time a release has the zip, tell the RecompLauncher maintainer (Xarishark, on
-  PR 21) where it is; keep its name exactly `Dissidia012-PC-<version>-Windows-x64.zip`, the pattern their catalogue
-  looks for.
+  `--game <iso>` starts it. Up to 0.8.2 it was `Dissidia012-PC-<version>-Windows-x64.zip`, the pattern
+  RecompLauncher's catalogue names; from the release after 0.8.2 it is `...-Windows-x64-Portable.zip`. A name
+  the pattern does not match is no break: the launcher then scores every file of the release by the words in its
+  name (`src-tauri/src/assets.rs` in its repository, checked 27 November 2026), and on a Windows PC the zip scores
+  above the setup (Windows, x64 and a zip against Windows, x64, "setup" and an exe). Keep "Windows" and "x64" in
+  the name, and no "setup", "server" or "tools". The first release with the new name, tell the RecompLauncher
+  maintainer (Xarishark, on PR 21) so the catalogue's pattern can follow.
 - The zip started by itself, as many players do: unpacked into a new folder, `D012Native.exe` with no arguments
   shows the setup screens; drop the ISO on the window, choose "Use it where it is", and the game's code compiles on
   the next screen ("Making the game's code from your disc") before "All set" and Play.
@@ -216,10 +220,14 @@ It writes `SHA256SUMS.sig` and checks it with the public key in the repository. 
 writing `SHA256SUMS` and signing it again. A release without a good signature can still be installed from its page, but
 **Download and install** does not offer it.
 
-The notes go in `build/port/release/v<version>-notes.md`. They are a changelog, kept short:
+The notes go in `build/port/release/v<version>-notes.md`. They are a changelog, kept short, but they open with what
+to download, before What's new: players land on the release page and many grab the zip or the source code.
 
+- **Which file to download**, first, as a table like the README's [Download](../../README.md#download) table: Windows
+  the Setup.exe (installed) or the zip (portable), Linux and Steam Deck the setup AppImage, Android the APK, each with
+  its quick start. Then one line saying "Source code" is not the game.
 - **What's new** and **Fixes:** one bullet each, with the issue or pull request.
-- **Install:** one line per system naming its file and linking to the README's quick start
+- **Install:** updating, and anything beyond the table: one line per system naming its file and linking to the README's quick start
   ([Windows](../../README.md#quick-start-windows), [Linux and Steam Deck](../../README.md#quick-start-linux-and-steam-deck),
   [Android](../../README.md#quick-start-android)), which hold the installation steps; RecompLauncher's page is
   <https://recomplauncher.com/game/dissidia012-pc>. Steps go in the notes only for something new (Android's in 0.7.2).

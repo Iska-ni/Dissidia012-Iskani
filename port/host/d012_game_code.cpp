@@ -22,7 +22,10 @@
 // release's zip unpacked and started by itself, which no setup or launcher
 // compiled, or a copy whose setup compile failed. The first start's own setup
 // screens ask for the disc and then compile, as the setup does; a copy whose
-// disc is set up already compiles on those screens at its next start.
+// disc is set up already compiles on those screens at its next start. A copy
+// whose game-code/ was made for another version (a new zip unpacked over an
+// older one) compiles again at its start too: every start asks the compile's
+// keys first, as the Android app does.
 //
 // MIT licence; see port/README.md.
 
@@ -49,6 +52,8 @@ namespace d012::compile_game {
 // host/d012_compile_game.cpp: --compile-game's steps in this process.
 int run_here(bool check_only, std::function<void(const std::string &, unsigned)> listener,
              std::function<bool()> stop);
+// What run_here returns with check_only when the code must be made again.
+int needs_compile_code();
 }
 #endif
 
@@ -90,12 +95,29 @@ bool prepare_at_start(portablekit::install::InstallerUi *given, const std::files
     // Another folder (a developer's test) is not one --compile-game writes.
     if (game_code_override() != nullptr) return true;
     std::error_code ec;
-    if (std::filesystem::is_regular_file(directory() / "main.dll", ec)) return true;
-    std::cout << "[game-code] " << (directory() / "main.dll").string()
-              << " is missing: compiling the game's code from the disc" << std::endl;
+    const bool made = std::filesystem::is_regular_file(directory() / "main.dll", ec);
+    if (made) {
+        // Made for another version, or from another disc: a new version's
+        // zip unpacked over an older copy keeps the older game-code/. The
+        // compile's own check says (its keys, game-code/key.txt): it reads
+        // the disc's overlays and hashes the tools, about a second.
+        const int check = compile_game::run_here(true, {}, {});
+        if (check == 0) return true;
+        if (check != compile_game::needs_compile_code()) {
+            // The disc moved, or a tool is missing: the code there is used,
+            // as before this check.
+            std::cout << "[game-code] cannot check the game's code (see game-code-build.log); using it as it is"
+                      << std::endl;
+            return true;
+        }
+        std::cout << "[game-code] the game's code was made for another version: compiling it again" << std::endl;
+    } else {
+        std::cout << "[game-code] " << (directory() / "main.dll").string()
+                  << " is missing: compiling the game's code from the disc" << std::endl;
+    }
     // The setup's screens when the first start's setup asks, or our own.
     const compile_screens::Result result = compile_screens::run(
-        given, "Making the game's code from your disc",
+        given, made ? "Making the game's code for this version" : "Making the game's code from your disc",
         [](portablekit::install::InstallerUi *, const compile_screens::Hooks &hooks) {
             return compile_game::run_here(false, hooks.listener, hooks.stop);
         });

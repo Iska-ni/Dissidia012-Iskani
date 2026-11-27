@@ -1,9 +1,12 @@
 # Setting up the PC port with `setup.ps1`
 
+> **Just want to play?** This page is for building the port from source. To install it, download the setup from
+> the latest release instead: see the README's [Download](../../README.md#download) table.
+
 `setup.ps1`, at the repository root, takes a fresh clone to a playable build of the port with one command. It
 checks what you need to install, downloads and verifies the build dependencies and PortableKit, checks your game
 files, builds the recompiled port and makes a desktop shortcut. This page covers what each step does, the options,
-and what to do when something goes wrong. The short version is in the [README](../../README.md#quick-start), and
+and what to do when something goes wrong. The short version is in the [README](../../README.md#building-from-source), and
 the build steps it automates are in [port/README.md](../../port/README.md).
 
 **To play, you do not need this page:** the Windows setup on the

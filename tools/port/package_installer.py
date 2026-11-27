@@ -19,8 +19,8 @@ The version is tools/port/release-version.txt's unless --version gives another: 
    - a program bigger than one without the game's code, or naming a recompiled unit;
    - a path of this machine (the checkout, the user's home folder) in the port's own files.
 4. Compiles tools/port/installer/dissidia012.iss with Inno Setup (tools/local/innosetup/ISCC.exe), zips the same
-   folder as Dissidia012-PC-<version>-Windows-x64.zip (RecompLauncher installs this one: recomplauncher.json is at
-   its top) and writes SHA256SUMS beside both.
+   folder as Dissidia012-PC-<version>-Windows-x64-Portable.zip (the portable version, which RecompLauncher
+   installs too: recomplauncher.json is at its top) and writes SHA256SUMS beside both.
 5. Keeps the release's own programs in build/port/installer/symbols/<version>/ (never shipped): a player's crash
    report names a module and an offset, and llvm-symbolizer turns them into a function with the same file
    (docs/port/quit-crash.md).
@@ -323,10 +323,11 @@ def compile_setup(version):
 
 
 def compile_zip(version):
-    """The portable zip RecompLauncher installs: the staged folder as it is, recomplauncher.json at its top.
-    The launcher then runs `D012Native.exe --prepare --game <iso>` for what the setup wizard does."""
+    """The portable version: the staged folder as it is, recomplauncher.json at its top. Started by itself, its
+    first start sets the game up (host/d012_game_code.cpp); RecompLauncher installs it and runs
+    `D012Native.exe --prepare --game <iso>` for what the setup wizard does."""
     DIST.mkdir(parents=True, exist_ok=True)
-    archive = DIST / f"Dissidia012-PC-{version}-Windows-x64.zip"
+    archive = DIST / f"Dissidia012-PC-{version}-Windows-x64-Portable.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
         for path in sorted(STAGE.rglob("*")):
             if path.is_file():

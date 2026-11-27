@@ -433,7 +433,11 @@ the profile's `prepare_game` (`host/d012_game_code.cpp`) compiles the game's cod
 `--compile-game`, before "All set". A copy whose disc is set up but whose code is missing (a setup whose compile
 failed, or a zip copy started before this) compiles on screens of its own at its next start. Cancel, or closing the
 window, stops the compile at the next part and the game does not start; the parts already made stay in
-`game-code-cache/`, so the next start goes on from them. With `D012_GAME_CODE_DIR` set nothing is compiled. Before
+`game-code-cache/`, so the next start goes on from them. A copy whose `game-code/` was made for another version (a new zip unpacked over an older one) is found by the
+compile's own up-to-date check (`key.txt`), which `prepare_game` runs at every start when `main.dll` is there, as the
+Android app does: it reads the disc's overlays and hashes the tools, about 0.2 s on the 27 November 2026 test. If the
+check cannot run (the ISO moved), the code there is used as before. With `D012_GAME_CODE_DIR` set nothing is
+compiled. Before
 this, such a copy only said "The game's code is not compiled yet" and to run the setup again. Checked on 26 November
 2026 with a zip from `package_installer.py`'s own steps, unpacked into a new folder: the ISO dropped on the first
 screen and used in place, 324 parts compiled in 3 min 18 s on the setup screens, then "All set" and Play started the
