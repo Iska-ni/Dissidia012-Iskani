@@ -30,7 +30,10 @@ prepares it again.
 
 A modded disc keeps its saves and downloadable content apart from the game's own, in `ms0-patched` beside `ms0`
 (the data folder's, or the game folder's in a copy built from source), in every copy: the setup's, a portable folder
-(the Steam Deck's) and one built from source. A mod's starter saves go in `ms0-patched/PSP/SAVEDATA`.
+(the Steam Deck's) and one built from source. A mod's starter saves go in `ms0-patched/PSP/SAVEDATA`, and DLC costumes
+and music in `ms0-patched/PSP/GAME/ULUS10566`.
+
+While a mod plays, Aerith is unlocked as an assist without her DLC key, as the mod's menus already show her.
 
 Online, a copy playing a mod meets and fights only players of the same mod, of the same version: on the game's
 server, in a hosted session, and in battles. Play online's count says "with this mod".
@@ -90,6 +93,18 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
    (the added abilities' replacement), as it runs: its call to the id-to-slot lookup goes to `0x0BFEA140` and its
    return to `0x0BFEA060`, which hand the fighters it adds (Aerith, Chaos) records of their own. Before, the release's
    accessor ran, gave them the game's shared blank record, and Aerith was level 1 with nothing to equip (issue 23).
+10. Aerith is unlocked as an assist while a mod plays (`d012_dlc.cpp`). The game's one DLC character needs her key,
+    `dlc/aerith.bin` (`2f9c99ab.edat` on the memory stick): main `0x0885C01C` checks it against `dlc/aerith.txt` and
+    sets a byte that main `0x0885C304` returns. Without it the battle setup (main `0x088F9BB0`) takes her off a
+    fighter's assist. Emendatus lists her as an assist without the key and leaves the check, and the mod's memory
+    stick (7) starts with no DLC, so a fighter given her as assist had none in battle: no assist on the VS screen,
+    and L + Circle and L + Square did nothing. While a mod plays, `0x0885C304` answers 1, as the game does with
+    the key; `D012_NO_MOD_AERITH=1` keeps the game's answer. Its seven callers are in other generated units, so all
+    of them see it. V (27 November, Windows, clang developer build, Emendatus 11.18.26, Lightning with Aerith as
+    assist, no key on either memory stick): before, no assist on the VS screen and none in battle; after, the VS
+    screen shows her and both of her assists come in; with `D012_NO_MOD_AERITH=1`, as before. With the key copied
+    to `ms0-patched` she worked before the change too. The release disc starts as before; `d012_tests` pass. Not
+    run: Linux, the Steam Deck, Android, online.
 
 Port side (`port/host/d012_disc_mod.cpp`): the System page's rows, `settings.ini`'s `disc_mod.image` and
 `disc_mod.enabled`, and the profile's `patched_disc`. Also changed: `PACKAGE.BIN` is served up to its size on the

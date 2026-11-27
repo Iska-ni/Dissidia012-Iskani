@@ -21,16 +21,38 @@
 // play_d012.ps1 and the packaged and installer builds set it,
 // d012_portable.cpp), else <data dir>/ms0 as PortableKit's main uses.
 //
+// Aerith with a disc mod. Aerith the assist is the game's one DLC character:
+// main 0x0885C01C(key, heap), from the menu (0x089DEAA8), reads dlc/aerith.txt
+// and the key file dlc/aerith.bin (2f9c99ab.edat on the memory stick) and,
+// when they match, sets the byte at `key` to 1; main 0x0885C304(key) only
+// returns that byte. Its callers (main 0x088AB800, 0x088ABBF4, 0x088D5AC8,
+// 0x088F6A58, 0x088F9BB0, 0x0892905C, menu 0x089DFD6C) leave her out without
+// it, and the battle setup (0x088F9BB0) takes her off a fighter's assist
+// (docs/research/roster-and-save.md). A disc mod plays on a memory stick of
+// its own (ms0-patched, docs/port/disc-mods.md), which has no DLC unless the
+// player copies it there. Emendatus makes Aerith a fighter, lists her as an
+// assist without the key, and leaves this check as it is, so a fighter given
+// her as assist went into battle without one. While a disc mod plays,
+// 0x0885C304 answers 1, as the game does with her key; with the release disc
+// the game's own byte. D012_NO_MOD_AERITH=1 keeps the game's answer with a mod
+// too. Every caller is in another generated unit, so they all see the
+// replacement.
+//
 // MIT licence; see port/README.md.
 
 #include "d012_dlc.hpp"
 
+#include "d012_decomp_harness.hpp"
+
 #include "hle/hle_common.hpp"
 #include "install/user_data.hpp"
+#include "patched_edition.hpp"
 #include "profile.hpp"
 
 #include <array>
 #include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -101,6 +123,43 @@ void report() {
                   << " (rename the folder to use them)\n";
     }
 }
+
+// --- Aerith with a disc mod (see the top of the file) ---
+
+namespace decomp = d012::decomp;
+
+constexpr std::uint32_t kAerithUnlocked = 0x0885C304u;  // (key) -> the u8 at key
+
+bool mod_aerith_wanted() {
+    const char *text = std::getenv("D012_NO_MOD_AERITH");
+    return text == nullptr || std::strcmp(text, "1") != 0;
+}
+
+// The game's own answer: the byte its key check set.
+void aerith_unlocked_game(Guest *g, const decomp::CallState &in, GuestRegs &out) { out.v0 = g_ld8(g, in.gpr[4]); }
+
+void aerith_unlocked(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    aerith_unlocked_game(g, in, out);
+    if (out.v0 != 0u || !portablekit::patched::active() || !mod_aerith_wanted()) return;
+    out.v0 = 1u;
+    static bool told = false;
+    if (!told) {
+        told = true;
+        std::cout << "[dlc] Aerith's key is not on this memory stick; she is unlocked anyway, since a disc mod "
+                     "is playing (D012_NO_MOD_AERITH=1 to leave her locked)"
+                  << std::endl;
+    }
+}
+
+struct Install {
+    Install() {
+        static const decomp::Override overrides[] = {
+            {kAerithUnlocked, "aerith_unlocked", decomp::Module::Main, decomp::Returns::Integer, &aerith_unlocked,
+             true, nullptr, &aerith_unlocked_game},
+        };
+        decomp::add_overrides(overrides, sizeof overrides / sizeof overrides[0], true);
+    }
+} install_overrides;
 
 } // namespace
 
