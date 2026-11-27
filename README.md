@@ -18,6 +18,94 @@ distributed.**
 **Community:** the [Discord server](https://discord.gg/9GrbdQwPbS) is for setup help, finding someone to play
 online and test sessions. Bugs and crashes go in [GitHub issues](https://github.com/VCKing101/Dissidia012-pc/issues).
 
+## Download
+
+Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia012-pc/releases/latest), under
+**Assets**, and have your own `.iso` of the game ready. Step-by-step instructions: [Installing](#installing).
+
+| On | Download | Then follow |
+| --- | --- | --- |
+| Windows, installed | `Dissidia012-PC-<version>-Windows-x64-Setup.exe` | [Quick start (Windows)](#quick-start-windows) |
+| Windows, portable (after 0.8.2) | `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | [Portable version (Windows)](#portable-version-windows) |
+| Linux and Steam Deck | `Dissidia012-Setup-<version>-x86_64.AppImage` | [Quick start (Linux and Steam Deck)](#quick-start-linux-and-steam-deck) |
+| Android | `Dissidia012-<version>-Android-arm64.apk` | [Quick start (Android)](#quick-start-android) |
+
+## Features
+
+### Graphics
+
+- **60 fps** display by frame interpolation over the game's 30 Hz logic.
+- **Higher internal resolution.**
+- **Sharp text**: descriptions, dialogs and menu rows drawn again at the internal resolution, so they stay sharp at
+  higher resolutions (menu's Video page, **Sharp text**; [notes](docs/port/sharp-text.md)).
+- **A Bloom switch** on the menu's Video page: the game's soft glow over battles and the world map, on or off.
+- **HD texture packs** in PPSSPP's format, and a menu option that dumps the game's textures to start one
+  ([below](#hd-texture-packs)).
+
+### Multiplayer
+
+- **Online play (experimental)**: 1-on-1 battles, Group Battle's party battles with watching, and Friend Card trading
+  over the internet through the game's own Communication Mode: through the game's server with one choice, or in a
+  session a friend hosts, with rollback, full analog and each player's right-stick camera
+  ([guide](docs/port/play-online.md)).
+- **Local split-screen versus**: two players on one PC, each with their own controller and camera
+  ([notes](docs/port/local-versus.md)).
+
+### Controls
+
+- **A right-stick camera** in battle and on the world map; R3 recentres. The mouse turns it too:
+  directly in the free camera and on the world map, sideways turns and forward and back move the camera further and
+  closer ([notes](docs/port/right-stick-camera.md)).
+- **True analog movement** on the world map instead of the original's 8 directions, and full diagonals from a
+  modern stick ([notes](docs/port/analog-movement.md)).
+- **Button prompts for your controller**: the game's PSP buttons shown as Xbox, PlayStation or Nintendo buttons,
+  following the controller in use (menu's Controls page, **Button prompts**).
+- **L and R on the triggers**: the PSP's L and R on LT/RT (L2/R2) instead of LB/RB (L1/R1), and the prompts to
+  match (menu's Controls page, **Swap shoulders and triggers**).
+- **Choose each player's controller**: player 1 and player 2 each on a controller of your choice or on the keyboard
+  and mouse (menu's Controls page, **Player 1** and **Player 2**).
+- **More for keyboard players**: one key each for dodge, dash, EX Mode, summon and both assists; the mouse wheel moves
+  through menus and tilts the battle camera; the game's prompts show your keys; a keypad key can do one thing with
+  Num Lock on and another with it off (menu's Controls page).
+
+### Characters and gameplay
+
+- **Bartz's moves from the first Dissidia**: eight of his original attacks as abilities of their own, marked (OG),
+  beside his 012 ones in Customize. They are made from your 012 disc; the first game's disc is not needed
+  ([notes](docs/port/original-moves.md)).
+- **Manikin look**: every character the game has a manikin of (all but Chaos and Feral Chaos) has one more look,
+  Manikin, after its others: Square on Player Select, Triangle in Customization
+  ([notes](docs/port/manikin-look.md)).
+- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, and PPSSPP cheat files
+  ([below](#cheats)).
+
+### Music and mods
+
+- **A BGM playlist selector** on the loading screen: choose music by series and track, mod tracks included
+  ([design](docs/port/bgm-playlist-design.md)).
+- **A Battle BGM Maker**: a program for making music mods, with a loop editor, loop suggestions and a button to try
+  a track in the game; optionally it also makes a copy of your ISO with the mods' tracks added, for PPSSPP or a PSP
+  ([guide](docs/port/mod-folder.md#8-making-a-mod-with-the-battle-bgm-maker)).
+- **A mod folder** for content that adds to the game and never replaces it; the first kind is battle music in MP3,
+  Ogg Vorbis, Opus, FLAC, WAV, or BRSTM/BCSTM/BFSTM with their own loops ([format](docs/port/mod-folder.md)).
+- **Disc mods (very early access)**: play a mod made for the PSP disc, such as Emendatus, from its `.xdelta` patch
+  (menu's System page, **Disc mod**). Added because players asked for Emendatus. Expect bugs; see
+  [the guide](docs/port/disc-mods.md#for-the-player). For full Emendatus support, use
+  [LiinkPK's Dissidia 012 recomp](https://github.com/LiinkPK/Dissidia012-PC), the project Emendatus officially
+  supports.
+
+### Interface and extras
+
+- **Save, load and keyboard screens in the game's own style**: the PSP drew these itself; here they are drawn with
+  the game's own menu pieces, read from your disc, like its Data Config page, with its menu sounds.
+- **Japanese voices** from your own Japanese disc image, with English text: choose the disc in the game's Options,
+  under Voice ([below](#japanese-voices)).
+- **Update check**: when a new version is out, the title screen says so, and **Check for updates** on the menu's
+  System page opens its download page ([below](#updates)).
+- **Discord status**: while Discord is open, your profile shows what you are playing, such as "Quick Battle,
+  Cloud vs Sephiroth" ([below](#discord-status)).
+- **Close the game from the title screen**: press circle there, then choose Yes.
+
 ## Current state
 
 - **Windows:** plays from New Game through the menus and battles in the recompiled build, with no interpreter
@@ -33,65 +121,6 @@ online and test sessions. Bugs and crashes go in [GitHub issues](https://github.
   Galaxy S25 Ultra.
 - **Matching decompilation:** a few hundred functions are matching C; most of the game is still machine code. See the
   [decompilation notes](docs/decomp/README.md) and the [progress report](docs/decomp/progress.md).
-
-## Features
-
-- **60 fps** display by frame interpolation over the game's 30 Hz logic.
-- **Higher internal resolution.**
-- **A right-stick camera** in battle and on the world map; R3 recentres. The mouse turns it too:
-  directly in the free camera and on the world map, sideways turns and forward and back move the camera further and
-  closer ([notes](docs/port/right-stick-camera.md)).
-- **True analog movement** on the world map instead of the original's 8 directions, and full diagonals from a
-  modern stick ([notes](docs/port/analog-movement.md)).
-- **A mod folder** for content that adds to the game and never replaces it; the first kind is battle music in MP3,
-  Ogg Vorbis, Opus, FLAC, WAV, or BRSTM/BCSTM/BFSTM with their own loops ([format](docs/port/mod-folder.md)).
-- **A BGM playlist selector** on the loading screen: choose music by series and track, mod tracks included
-  ([design](docs/port/bgm-playlist-design.md)).
-- **A Battle BGM Maker**: a program for making music mods, with a loop editor, loop suggestions and a button to try
-  a track in the game; optionally it also makes a copy of your ISO with the mods' tracks added, for PPSSPP or a PSP
-  ([guide](docs/port/mod-folder.md#8-making-a-mod-with-the-battle-bgm-maker)).
-- **Local split-screen versus**: two players on one PC, each with their own controller and camera
-  ([notes](docs/port/local-versus.md)).
-- **A Bloom switch** on the menu's Video page: the game's soft glow over battles and the world map, on or off.
-- **HD texture packs** in PPSSPP's format, and a menu option that dumps the game's textures to start one
-  ([below](#hd-texture-packs)).
-- **Online play (experimental)**: 1-on-1 battles, Group Battle's party battles with watching, and Friend Card trading
-  over the internet through the game's own Communication Mode: through the game's server with one choice, or in a
-  session a friend hosts, with rollback, full analog and each player's right-stick camera
-  ([guide](docs/port/play-online.md)).
-- **Japanese voices** from your own Japanese disc image, with English text: choose the disc in the game's Options,
-  under Voice ([below](#japanese-voices)).
-- **Update check**: when a new version is out, the title screen says so, and **Check for updates** on the menu's
-  System page opens its download page ([below](#updates)).
-- **Discord status**: while Discord is open, your profile shows what you are playing, such as "Quick Battle,
-  Cloud vs Sephiroth" ([below](#discord-status)).
-- **Save, load and keyboard screens in the game's own style**: the PSP drew these itself; here they are drawn with
-  the game's own menu pieces, read from your disc, like its Data Config page, with its menu sounds.
-- **Button prompts for your controller**: the game's PSP buttons shown as Xbox, PlayStation or Nintendo buttons,
-  following the controller in use (menu's Controls page, **Button prompts**).
-- **L and R on the triggers**: the PSP's L and R on LT/RT (L2/R2) instead of LB/RB (L1/R1), and the prompts to
-  match (menu's Controls page, **Swap shoulders and triggers**).
-- **Choose each player's controller**: player 1 and player 2 each on a controller of your choice or on the keyboard
-  and mouse (menu's Controls page, **Player 1** and **Player 2**).
-- **More for keyboard players**: one key each for dodge, dash, EX Mode, summon and both assists; the mouse wheel moves
-  through menus and tilts the battle camera; the game's prompts show your keys; a keypad key can do one thing with
-  Num Lock on and another with it off (menu's Controls page).
-- **Close the game from the title screen**: press circle there, then choose Yes.
-- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, and PPSSPP cheat files
-  ([below](#cheats)).
-- **Bartz's moves from the first Dissidia**: eight of his original attacks as abilities of their own, marked (OG),
-  beside his 012 ones in Customize. They are made from your 012 disc; the first game's disc is not needed
-  ([notes](docs/port/original-moves.md)).
-- **Manikin look**: every character the game has a manikin of (all but Chaos and Feral Chaos) has one more look,
-  Manikin, after its others: Square on Player Select, Triangle in Customization
-  ([notes](docs/port/manikin-look.md)).
-- **Sharp text**: descriptions, dialogs and menu rows drawn again at the internal resolution, so they stay sharp at
-  higher resolutions (menu's Video page, **Sharp text**; [notes](docs/port/sharp-text.md)).
-- **Disc mods (very early access)**: play a mod made for the PSP disc, such as Emendatus, from its `.xdelta` patch
-  (menu's System page, **Disc mod**). Added because players asked for Emendatus. Expect bugs; see
-  [the guide](docs/port/disc-mods.md#for-the-player). For full Emendatus support, use
-  [LiinkPK's Dissidia 012 recomp](https://github.com/LiinkPK/Dissidia012-PC), the project Emendatus officially
-  supports.
 
 ## BGM playlist selector
 
@@ -158,8 +187,12 @@ without the rows; set it back to `1` to bring them back. `D012_LOCAL_VERSUS=0` d
 ## Online play (experimental)
 
 Players fight over the internet in the game's own **Communications Mode**, each on their own PC, Steam Deck or
-phone. Windows, Linux and Android copies play each other. The battle runs on the port's own netcode: rollback, full
-analog, each player's right-stick camera and an input delay set from the connection.
+phone. Windows, Linux and Android copies play each other. **New to it?** Follow
+[Your first online battle](docs/port/play-online.md#your-first-online-battle): five steps, nothing to set up. Both
+players need the same release.
+
+The battle runs on the port's own netcode: rollback, full analog, each player's right-stick camera and an input
+delay set from the connection.
 
 1. Go to **Communications Mode**, then **Online Lobby**. The first time, the game asks how you want to play:
    - **Play Online**: through the game's server. Nothing to set up; everyone on your release is in the game's lobbies.
@@ -201,13 +234,30 @@ Both settings are kept in `settings.ini`, not in the game's save ([notes](docs/p
   <img src="docs/images/japanese-voices-japanese.png" width="49%" alt="The same Options screen with Voice Language set to Japanese">
 </p>
 
+## Installing
+
+Pick your system's file from the [Download](#download) table, then follow its steps below. Every way needs your own
+copy of the game as an `.iso` file: the USA release (**ULUS10566**) or the European release (**ULES01505**). The game
+is made from it on your own machine, which takes a few minutes, once.
+
+On Windows there are two choices. The setup installs the game with Start menu shortcuts, an uninstaller and updates
+from the game's menu. The portable version is a folder you unzip anywhere, such as a USB drive, and nothing is
+installed. Both play the same. The portable version comes with the release after 0.8.2; until then, use the setup.
+
+The other files on the release page are not needed to play:
+
+- `Dissidia012-PC-<version>-Windows-x64.zip` (0.8.2 and earlier): for [RecompLauncher](https://recomplauncher.com/game/dissidia012-pc)
+  only. Started by itself, it says "The game's code is not compiled yet": use the Setup.exe.
+- `Dissidia012-BgmMaker-<version>-x86_64.AppImage`: the Battle BGM Maker for Linux, for making music mods.
+- `SHA256SUMS` and `SHA256SUMS.sig`: to check the downloads.
+- "Source code (zip)" and "Source code (tar.gz)": this repository's code, for developers. It is not the game.
+
+Once it is installed, [Online play](#online-play-experimental) has how to play others. Help with setting up is on
+the [Discord server](https://discord.gg/9GrbdQwPbS).
+
 ## Quick start (Windows)
 
-**Using [RecompLauncher](https://recomplauncher.com/game/dissidia012-pc)?** Install the port there and pick your
-ISO: it runs the same setup without a window (`D012Native.exe --prepare --game <your .iso>`), then starts the game.
-Its video settings show on the game's page. The release's portable zip, `Dissidia012-PC-<version>-Windows-x64.zip`,
-is what it installs; the steps below are for the setup program. Unpacked the zip yourself? Start `D012Native.exe`: its
-first start asks for your ISO and compiles the game's code, as the setup does.
+Rather not install anything? Use the [portable version](#portable-version-windows) instead.
 
 **1. Download** `Dissidia012-PC-<version>-Windows-x64-Setup.exe` from the
 [latest release](https://github.com/VCKing101/Dissidia012-pc/releases). Nothing else needs to be installed first.
@@ -240,41 +290,33 @@ with the log: it lists what Windows has for Vulkan.
 You need Windows 10 or 11 (64-bit), a graphics driver with Vulkan (any GPU from about 2016 on) and about 2.5 GB of
 free disk space.
 
-### Building from source
+## Portable version (Windows)
 
-To build the port yourself, or to follow the latest changes, `setup.ps1` builds it from this repository and your ISO.
+**From the release after 0.8.2.** Releases up to 0.8.2 have `Dissidia012-PC-<version>-Windows-x64.zip` instead,
+which works only through RecompLauncher: unzipped and started by itself, it says "The game's code is not compiled
+yet". With those, use the setup.
 
-**1. Install these** (free; the defaults are fine unless noted):
+**1. Download** `Dissidia012-PC-<version>-Windows-x64-Portable.zip` from the
+[latest release](https://github.com/VCKing101/Dissidia012-pc/releases).
 
-- [Visual Studio 2022 Community](https://visualstudio.microsoft.com/downloads/) with the workload
-  **Desktop development with C++** (or Build Tools 2022 with the same workload), for its CMake and Ninja. The port
-  itself is compiled with clang, which setup downloads ([why clang](docs/port/setup.md#why-clang)).
-- [Python](https://www.python.org/downloads/windows/) 3.10 or newer. Tick "Add python.exe to PATH".
-- [Git for Windows](https://git-scm.com/download/win).
-- About 6 GB of free disk space.
+**2. Unzip it** into a folder of its own, anywhere you can write to: your Documents, another drive, a USB drive. Not
+inside Program Files.
 
-**2. Run the setup** in PowerShell:
+**3. Start `D012Native.exe`** in that folder. Windows may say "Windows protected your PC": choose **More info**, then
+**Run anyway**. The first start asks for your ISO (drop it on the window or choose it), then makes the game's code
+for your PC, which takes a few minutes. Then **Play**. Later starts go straight to the game.
 
-```powershell
-git clone https://github.com/VCKing101/Dissidia012-pc.git
-cd Dissidia012-pc
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
-```
+Your saves, settings and mods are in the folder's `data` folder, so they move with the folder. To remove the game,
+delete the folder. The Battle BGM Maker is `BgmMaker.exe` in the same folder.
 
-(Or double-click `setup.cmd`.) It checks what is installed, downloads and verifies the dependencies, asks for your
-ISO, checks it, and builds the port. The first time takes about 10 to 30 minutes, most of it compiling. It makes the
-same "Dissidia 012 (PC port)" shortcut; saves are in `build/port/data/ms0` and mods in `build/port/data/mods`.
+**To update:** unzip the new version over your folder, replacing the files, and start `D012Native.exe`. When the new
+version needs new game code, it makes it first (a few minutes). The zip has no `data` folder, so your saves,
+settings and mods stay. The menu's **Download and install** is for copies the setup installed.
 
-**To update:** `git pull`, then run `setup.ps1` again. It rebuilds only what changed. The first update from a setup
-made before 0.5.0 compiles the whole port once with clang ([setup.md](docs/port/setup.md#updating)).
+**[RecompLauncher](https://recomplauncher.com/game/dissidia012-pc)** installs and updates this same zip for you: install
+the port there and pick your ISO.
 
-The source build's options, what each step does, and troubleshooting: [docs/port/setup.md](docs/port/setup.md). The manual build steps
-for developers are in [`port/README.md`](port/README.md). On a Steam Deck, use the
-[Linux setup](#quick-start-linux-and-steam-deck); [docs/port/steam-deck.md](docs/port/steam-deck.md) covers the
-Windows build through Proton instead (`setup.ps1 -Deck` builds its package).
-
-The matching decompilation has its own toolchain (the historical PSP SNC compiler, a WSL build environment, splat,
-spimdisasm and Ghidra with the Allegrex extension); see [getting started](docs/decomp/getting-started.md).
+To build the port yourself instead, see [Building from source](#building-from-source).
 
 ## Quick start (Linux and Steam Deck)
 
@@ -490,6 +532,42 @@ instead.
 
 The [cheats page](docs/port/cheats.md) has the details: the codes, what was tested, and how the port compares with
 PPSSPP.
+
+## Building from source
+
+To build the port yourself, or to follow the latest changes, `setup.ps1` builds it from this repository and your ISO.
+
+**1. Install these** (free; the defaults are fine unless noted):
+
+- [Visual Studio 2022 Community](https://visualstudio.microsoft.com/downloads/) with the workload
+  **Desktop development with C++** (or Build Tools 2022 with the same workload), for its CMake and Ninja. The port
+  itself is compiled with clang, which setup downloads ([why clang](docs/port/setup.md#why-clang)).
+- [Python](https://www.python.org/downloads/windows/) 3.10 or newer. Tick "Add python.exe to PATH".
+- [Git for Windows](https://git-scm.com/download/win).
+- About 6 GB of free disk space.
+
+**2. Run the setup** in PowerShell:
+
+```powershell
+git clone https://github.com/VCKing101/Dissidia012-pc.git
+cd Dissidia012-pc
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+(Or double-click `setup.cmd`.) It checks what is installed, downloads and verifies the dependencies, asks for your
+ISO, checks it, and builds the port. The first time takes about 10 to 30 minutes, most of it compiling. It makes the
+same "Dissidia 012 (PC port)" shortcut; saves are in `build/port/data/ms0` and mods in `build/port/data/mods`.
+
+**To update:** `git pull`, then run `setup.ps1` again. It rebuilds only what changed. The first update from a setup
+made before 0.5.0 compiles the whole port once with clang ([setup.md](docs/port/setup.md#updating)).
+
+The source build's options, what each step does, and troubleshooting: [docs/port/setup.md](docs/port/setup.md). The manual build steps
+for developers are in [`port/README.md`](port/README.md). On a Steam Deck, use the
+[Linux setup](#quick-start-linux-and-steam-deck); [docs/port/steam-deck.md](docs/port/steam-deck.md) covers the
+Windows build through Proton instead (`setup.ps1 -Deck` builds its package).
+
+The matching decompilation has its own toolchain (the historical PSP SNC compiler, a WSL build environment, splat,
+spimdisasm and Ghidra with the Allegrex extension); see [getting started](docs/decomp/getting-started.md).
 
 ## Repository layout
 
