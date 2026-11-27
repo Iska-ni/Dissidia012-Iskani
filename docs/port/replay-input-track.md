@@ -666,8 +666,8 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
        can enable it in a future update"). The same skip leaves Save Replay out of a Communication Mode battle's ending
        (FIELD mode 5), whether the battle runs on the port's link or the game's own exchange; the log says "[replay]
        no replay to save after an online battle". It is installed whatever `D012_REPLAY_TRACK` and the local versus
-       setting say. Not run: an online battle (two copies, the owner there), so the online skip is seen only in the
-       code. The online half of this step waits for the update that offers online replays again.
+       setting say. Seen in step 8's online test (two copies on this PC): both logged it, and no replay was saved.
+       The online half of this step waits for the update that offers online replays again.
      - **Online replays, a later update**: drop the online skip, then the online half (both copies' tracks
        decode the same; whether online rollback reaches the ending, which loses a save's title under the
        self-test).
@@ -744,8 +744,24 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      - The first battle's replay, played with the setting still Off, used its track and matched the battle on all
        1,720 moving frames (`clockmatch.py`).
      - `d012_tests` pass.
-   - **Not run:** an online battle with the players' choices different (two copies, the owner there); Linux and
-     Android builds; the Steam Deck.
+   - **Online, seen (V), 27 November**, on the owner's word ("let's test online battle"). Two copies of the same
+     build on this PC through `dissidia012-server --loopback`, each on its own copy of the test save
+     (`build/port/data-online-c1`, `-c2`): copy 1 with Analog movement in battle On, copy 2 Off. Scripts and logs
+     in `build/port/replay-step8/online` (`start2.ps1`, `both.py`, `chase2.py`):
+     - Midgar lobby, Battle Request [1-on-1] at Lv 20 from copy 1, accepted by copy 2, Lightning against
+       Lightning on Order's Sanctuary. The battle linked direct with 2 frames of input delay: no refusal, though
+       the two settings differ.
+     - Each copy logged its own choice ("this battle: analog movement on" on copy 1, "off" on copy 2).
+     - Both sticks pushed at 26.6 degrees: player 0's fighter walked at 26.6 (`input=port`) and player 1's at 0
+       (`input=game`), the same on both copies.
+     - The battle went to a KO at about frame 25,000. The game's check values agreed every 640 frames
+       throughout, and all 1,944 logged walk calls had the same positions for both fighters on both copies.
+     - At its ending both copies logged "[replay] no replay to save after an online battle", and no replay folder
+       was added on either copy (the game's own autosave of the save file ran, as after any battle).
+     - It ran slowly at times (about 3 to 8 frames a second): the stall reports showed the game waiting, and a
+       search another program was running read the G: drive flat out. With that gone, and at full speed, it ran
+       normally.
+   - **Not run:** Linux and Android builds; the Steam Deck; two machines.
 
 ## 5. Open questions
 

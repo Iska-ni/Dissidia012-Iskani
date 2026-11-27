@@ -519,6 +519,9 @@ the next battle, each player's own online. `replay-input-track.md` step 8 lists 
   for `D012_SMOOTH_STICK_BATTLE` is gone; the dead zone stays one, always.
 - **Replays.** The track is on by default too (`D012_REPLAY_TRACK=0` turns it off): a battle the native bits
   cannot replay saves as `PCREPLAY.BIN`, one they can as `REPLAY.BIN`.
+- **Seen online (V).** Two copies on this PC through a loopback server, one On and one Off: they linked, each
+  fighter walked by its own player's choice (26.6 degrees against 0 for the same push), and the battle stayed in step
+  to a KO at about frame 25,000, with all 1,944 walk calls the same on both copies (`replay-input-track.md` step 8).
 
 ## Reproduce
 
