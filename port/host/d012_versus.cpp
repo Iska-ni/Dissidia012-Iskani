@@ -1062,32 +1062,6 @@ void run_list_rewards(Guest *g, const decomp::CallState &in, GuestRegs &) {
     decomp::call_original(g, kListRewards, regs);
 }
 
-// No replay to save after a versus battle: a replay keeps the battle's set-up,
-// whose slot 1 is the CPU's, so played back player 2 would be the CPU and fight
-// another fight. The ending (battle 0x08B07324) sets up its "Save Replay" item
-// only with the Options row Save Battle Replays On (option 0x12), by setting
-// the item's state (battle 0x08B05040 on the item *0x08B05258: 0 offered, 1
-// shown unavailable). In versus that call is skipped, so the ending is as it is
-// with the row Off: no item, and square saves nothing. Any other call is the
-// game's.
-constexpr std::uint32_t kSetItemState = 0x08B05040u;
-constexpr std::uint32_t kSaveReplayItem = 0x08B05258u;
-
-void run_set_item_state(Guest *g, const decomp::CallState &in, GuestRegs &out) {
-    if (active() && in.gpr[4] == g_ld32(g, kSaveReplayItem)) {
-        static bool told = false;
-        if (!told) {
-            told = true;
-            std::cout << "[versus] no replay to save after a versus battle" << std::endl;
-        }
-        out.v0 = 0u;
-        return;
-    }
-    GuestRegs regs = arguments(in);
-    decomp::call_original(g, kSetItemState, regs);
-    out.v0 = regs.v0;
-}
-
 // Player 2's fighter from player 1's save. The battle request's sides are
 // built by main 0x0891CFC4 by source type (docs/research/roster-and-save.md
 // 1.7): the player's from their save record (type 0, main 0x088F9BB0: the
@@ -1443,8 +1417,6 @@ struct Install {
              &run_give_rewards},
             {kListRewards, "versus_list_rewards", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
              &run_list_rewards},
-            {kSetItemState, "versus_no_replay_save", decomp::Module::BattleOverlay, decomp::Returns::Integer,
-             &run_set_item_state},
             {kBuildCpuSide, "versus_build_cpu_side", decomp::Module::Main, decomp::Returns::Nothing,
              &run_build_cpu_side},
             {kPlayer2PickUpdate, "versus_player2_pick", decomp::Module::MenuOverlay, decomp::Returns::Nothing,

@@ -804,11 +804,12 @@ says "[versus] no rewards for a versus battle". Checked: a versus win lists noth
 gives its rewards (`stockend/`). **Replays:** neither Quick Battle ending offers to save one, so there was nothing to
 hide. That held only with the Options row Save Battle Replays Off, the default: with it On the ending offered Save
 Replay after versus too, and the replay played player 2 as the CPU (seen 27 November, `replay-input-track.md` step
-6). **Fixed** (`run_set_item_state`): the ending sets up its "Save Replay" item, with the row On, by setting the
-item's state (battle `0x08B05040` on the item `*0x08B05258`: 0 offered, 1 shown unavailable); in versus that one
-call is skipped, so the ending is as it is with the row Off. The log says "[versus] no replay to save after a versus
-battle". Checked, with the row On: a versus ending shows no item and square saves nothing; a Quick Battle ending
-still offers Save Replay, with its rewards.
+6). **Fixed** (`d012_replay.cpp`, `run_set_item_state`): the ending sets up its "Save Replay" item, with the row
+On, by setting the item's state (battle `0x08B05040` on the item `*0x08B05258`: 0 offered, 1 shown unavailable); in
+versus that one call is skipped, so the ending is as it is with the row Off. The log says "[replay] no replay to save
+after a versus battle". Checked, with the row On: a versus ending shows no item and square saves nothing; a Quick
+Battle ending still offers Save Replay, with its rewards. Online battles are left out the same way
+(`replay-input-track.md` step 6).
 **Not checked:** whether the battle records (win counts) still change after a versus battle.
 
 **`decomp::call_original`** (harness). An override that only sometimes replaces a function now runs the

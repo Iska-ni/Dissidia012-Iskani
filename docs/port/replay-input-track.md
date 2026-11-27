@@ -645,7 +645,7 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
        set-up keeps slot 1's CPU block, `local-versus.md` 5), so it is another fight from the first frames, with or
        without a track: player 2 never walked, and player 1 was knocked elsewhere before moving. The versus doc has
        replays not offered after versus; that held only with Save Battle Replays Off, and with it On (this test
-       save) the ending offered Save Replay. **The owner chose to hide it** (27 November): done in `d012_versus.cpp`
+       save) the ending offered Save Replay. **The owner chose to hide it** (27 November): done in `d012_replay.cpp`
        (`local-versus.md`, "No rewards"), so a versus battle saves no replay, with or without a track.
      - **Quick Battle under rollback** (`D012_ROLLBACK_TEST=8,9,any`, 721 restores): player 1 walked at 30, 60, a half
        push and a light push, turned the camera with the right stick and the mouse; the CPU fought to the end. Saved
@@ -657,7 +657,15 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      - Found: a replay saved while the self-test still saves and restores on the battle's ending gets no title or
        detail in its `PARAM.SFO` (the save request ran twice; Quick Battle and versus alike). Saves without the test
        keep them. A test artifact here; whether online rollback reaches the ending is for the online half.
-     - Not run: the online half (two copies, the owner there).
+     - **Online: not offered for now** (the owner, 27 November: "keep it disabled for online as well for now. We
+       can enable it in a future update"). The same skip leaves Save Replay out of a Communication Mode battle's ending
+       (FIELD mode 5), whether the battle runs on the port's link or the game's own exchange; the log says "[replay]
+       no replay to save after an online battle". It is installed whatever `D012_REPLAY_TRACK` and the local versus
+       setting say. Not run: an online battle (two copies, the owner there), so the online skip is seen only in the
+       code. The online half of this step waits for the update that offers online replays again.
+     - **Online replays, a later update**: drop the online skip, then the online half (both copies' tracks
+       decode the same; whether online rollback reaches the ending, which loses a save's title under the
+       self-test).
 7. **PPSSPP and the PSP.** On the owner's PPSSPP and on their word, with replays made for the test (not the owner's
    own saves), and a real PSP's replay if the owner has one:
    - A replay made on PPSSPP loads in the port and plays the same fight.

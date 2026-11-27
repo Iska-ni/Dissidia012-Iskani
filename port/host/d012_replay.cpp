@@ -12,6 +12,8 @@
 #include "d012_camera.hpp"
 #include "d012_decomp_pad.hpp"
 #include "d012_replay_track.hpp"
+#include "d012_decomp_harness.hpp"
+#include "d012_versus.hpp"
 
 #include "../decomp/pad_types.h"
 #include "../decomp/replay_types.h"
@@ -192,6 +194,57 @@ void log_line(const std::string &text) {
     std::printf("[replay] %s\n", text.c_str());
     std::fflush(stdout);
 }
+
+// ---- No Save Replay after a versus or online battle ---------------------------------
+
+// The ending (battle 0x08B07324) sets up its "Save Replay" item, with the
+// Options row Save Battle Replays On (option 0x12), by setting the item's state
+// (battle 0x08B05040 on the item *0x08B05258: 0 offered, 1 shown unavailable).
+// Skipping that one call leaves the ending as it is with the row Off: no item,
+// and square saves nothing. Skipped
+// - in a local versus battle: a replay keeps the battle's set-up, whose slot 1
+//   is the CPU's, so played back player 2 would be the CPU and fight another
+//   fight (local-versus.md 5);
+// - in a Communication Mode battle (FIELD mode 5), online: not offered until a
+//   later update tests online replays (replay-input-track.md step 6).
+// Every other call is the game's. Whatever D012_REPLAY_TRACK says.
+constexpr std::uint32_t kSetItemState = 0x08B05040u;
+constexpr std::uint32_t kSaveReplayItem = 0x08B05258u;
+constexpr std::int32_t kFieldModeCommunication = 5;
+
+const char *no_replay_reason(Guest *g) {
+    if (versus::active()) return "a versus battle";
+    if (!in_ram(g, G_BATTLE, 4u)) return nullptr;
+    const gaddr field = g_ld32(g, G_BATTLE);
+    if (in_ram(g, field, FIELD_MODE + 4u) && g_ld32s(g, field + FIELD_MODE) == kFieldModeCommunication)
+        return "an online battle";
+    return nullptr;
+}
+
+void run_set_item_state(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    if (in.gpr[4] == g_ld32(g, kSaveReplayItem)) {
+        if (const char *reason = no_replay_reason(g)) {
+            log_line(std::string("no replay to save after ") + reason);
+            out.v0 = 0u;
+            return;
+        }
+    }
+    GuestRegs regs{};
+    for (int i = 0; i < 8; ++i) regs.a[i] = in.gpr[4 + i];
+    for (int i = 0; i < 4; ++i) regs.f[i] = in.fpr[12 + i];
+    decomp::call_original(g, kSetItemState, regs);
+    out.v0 = regs.v0;
+}
+
+struct InstallNoReplay {
+    InstallNoReplay() {
+        static const decomp::Override overrides[] = {
+            {kSetItemState, "no_replay_save", decomp::Module::BattleOverlay, decomp::Returns::Integer,
+             &run_set_item_state},
+        };
+        decomp::add_overrides(overrides, 1u, true);
+    }
+} install_no_replay;
 
 // ---- A refused load's message ------------------------------------------------------
 
