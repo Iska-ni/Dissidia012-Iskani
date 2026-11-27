@@ -439,6 +439,10 @@ These are runtime traces at the start of the steps, not mapping:
 2. **Step 3.** In a playback: one injection call per fighter a frame, at `+0xBDE4` for that frame, and the real poll
    that also runs does not undo the swap. After Play from beginning the track attaches again (the map left this
    restart path open, its section 6 step 4).
+   **Seen (V, 27 November):** in a playback of 2,877 frames, frames 0 to 2,876 each had exactly one dead-zone call
+   per fighter, and all 2,877 of fighter 0's slots were swapped in; the positions matched the live battle's, so
+   nothing undid the swap. Play from beginning attached the track again at frame 0 (its key matched), and played the
+   same.
 3. **Step 4.** A fighter's camera update runs once a frame in battle, both recording and playing, and sees the clock
    at the same point of the frame both times. The fighters' cameras run their free and lock-on hooks during a
    playback, whichever camera the replay shows.
@@ -479,8 +483,8 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
    - The recorder, the player, the task and the save code are matched C there, with `replay_types.h` for the
      object. `RawPad_inject` is a near miss.
    - The four-bit rule was checked in step 2 (4.2).
-2. **Record and save, no playback. Done 27 November** (uncommitted; build `tools/local/port/build-d012-replay`,
-   PortableKit worktree `PortableKit-replay`, branch `replay-track`):
+2. **Record and save, no playback. Done 27 November** (build `tools/local/port/build-d012-replay`, PortableKit
+   patch 0127, branch `replay-track`):
    - PortableKit: the three hook points, removing a file with its list entry, and the list's names. In
      `savedata_tests`: a renamed file with data added; the replaced file and its entry gone once `PARAM.SFO` is
      written; the load of a named file; a file not listed is not read; a refusal gives `0x80110306`; and with no
@@ -508,10 +512,41 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      - `portablekit_savedata_tests` (14 new checks) and `d012_tests` (the track's) pass. Not built:
        `portablekit_host_check`, which stops on MSVC in `host/overlays.cpp` (Windows' `min`/`max`), a file this
        does not touch.
-3. **Load and play the left stick.**
+3. **Load and play the left stick. Done 27 November** (uncommitted):
    - The before-load and after-load points, the attach, the swap, and `walk_stick`.
    - Done when 8.2's runs, replayed, walk as recorded frame for frame (`D012_TRACE_WALK`'s positions the same) and
      end the same. A `REPLAY.BIN` plays exactly as on `7362fa5a` (the same trace).
+   - **What was added** (`d012_replay.cpp`): `file_to_load` reads `REPLAY.BIN` when the save holds one, else
+     `PCREPLAY.BIN`; `after_load` checks a `PCREPLAY.BIN` (the game's part, the version, the CRC, the key against its
+     own game part, the bits on every frame) and holds its track, or refuses the load with its reason (no message
+     yet: step 5); a `REPLAY.BIN` drops any held track. At each playback's frame 0 (the start, or a rewind) the held
+     track is attached when the replay object's key, hashed from the object as the file lays it out, is the track's.
+     Then each injection call gets the track's two bytes for its fighter and frame, after checking they give the bits
+     the game rebuilt; on a difference the track is dropped for the rest and the game's own replay goes on, logged.
+     `playback_rules` gives the track's rules while it plays: `walk_stick` lets the battle's fighters walk by the
+     stick when the track's analog walk was on (and refuses "replay" only without a track), the dead-zone override
+     uses the track's dead zone, and the camera's follow uses the track's zone. The save point also takes the held
+     track when the recording is not the buffer's, so Save data of a loaded `PCREPLAY.BIN` writes it again.
+   - **Seen (V).** Data `build/port/data-replay-step3` (a copy of `data-replay-track`), Quick Battle Lightning
+     against Lightning, Order's Sanctuary; scripts and logs in `build/port/replay-step3` (`step3_run1.log`,
+     `step3b.log`, `compare.py`, `oldmatch.py`, `play_slot.py`):
+     - The battle, with 8.2's walks (30 and 60 degrees full, a half push, a 0.45 push at -160, 20 degrees, a jump
+       drifting at 30, a dodge on a half push), ended by the CPU, saved `Replay05/PCREPLAY.BIN`: 2,877 frames, a
+       299-byte track. Loaded: "the port reads PCREPLAY.BIN in place of REPLAY.BIN", the track held, the game given
+       its 48,800 bytes. Played: all 338 moving frames of fighter 0 at the live battle's positions and walk
+       directions, the last at (27.996, 0.157, 13.239) in both, and the battle ended with its final blow at the last
+       frame. Play from beginning, at full speed: the same 338 of 338.
+     - Save data from that playback to a new slot wrote `Replay06/PCREPLAY.BIN` with the same 299-byte track; it plays
+       the same 338 of 338.
+     - With `D012_SMOOTH_STICK_BATTLE` off and `D012_STICK_DEAD_ZONE=0.3`, `Replay05` still played the same 338 of
+       338: the track's rules, not the settings.
+     - Two `REPLAY.BIN` replays made on the build of 26 November (main `7362fa5a` with the analog fixes) played as
+       they did then, with no track ("a replay plays without a track") and the walk refused as "replay":
+       `Replay01`, the eight-way control of 8.2, all 162 moving frames at `eightway_control.log`'s positions;
+       `Replay02`, the analog battle saved then, all 182 at `analog_clean.log`'s playback (still a different fight
+       from its battle, as before: it has no track).
+     - Not run: a refused load (step 5 makes the damaged and newer files), a battle walked by both fighters' sticks
+       (local versus), the camera stream (step 4).
 4. **The camera stream.** Done when the right-stick test and a mouse test replay with the camera's yaw and distance
    the same each frame (`D012_TRACE_STICK_CAMERA`), and the same walk.
 5. **The two files.**

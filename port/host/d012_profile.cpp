@@ -294,8 +294,9 @@ const GameProfile &game() {
         .save_game_name = "ULUS10566",
         .save_folders = kSaveFolders,
         // A replay whose battle needs the port's input is saved as
-        // PCREPLAY.BIN (d012_replay.cpp; D012_REPLAY_TRACK=1 for now).
-        .save_files = {d012::replay::before_save, nullptr, nullptr},
+        // PCREPLAY.BIN, and loads and plays with it (d012_replay.cpp;
+        // D012_REPLAY_TRACK=1 for now).
+        .save_files = {d012::replay::before_save, d012::replay::file_to_load, d012::replay::after_load},
 
         // Both releases announce the North American code, so a European copy
         // and a North American one can find each other.

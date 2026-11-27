@@ -117,7 +117,9 @@ void run_dead_zone_smooth(Guest *g, const CallState &in, GuestRegs &out) {
     run_dead_zone(g, in, out);
     Stick &s = sticks()[a(in, 0)];
     std::memcpy(s.game.data(), g_ptr(g, a(in, 0), 16), 16);
-    s.smooth = pad_smooth_stick(g, a(in, 1), dead_zone());
+    // A replay playing with its track: the dead zone it was recorded with.
+    const replay::Rules *played = replay::playback_rules(g);
+    s.smooth = pad_smooth_stick(g, a(in, 1), played != nullptr ? played->dead_zone : dead_zone());
 }
 
 // The port's stick for a pad, when it is the one that moves the walker:
@@ -158,16 +160,21 @@ bool walk_stick(Guest *g, gaddr walker, gaddr pad, PadAnalog &analog) {
     if (std::memcmp(found->second.game.data(), g_ptr(g, pad + PAD_STICK, 16), 16) != 0)
         return g_walk_refusal = "stale stick", false;
     analog = found->second.smooth;
-    // A battle's replay keeps only the eight-way bits: a fighter steered by
-    // the stick's own angle would go elsewhere when the replay is played.
-    if (!in_battle_too() && battle_fighter(g, walker)) return g_walk_refusal = "battle", false;
-    // A saved replay plays its fighters' pads from eight-way bits, each stick
-    // rebuilt as 0, 127 or 254 a side (main 0x08872304), through this frame's
-    // dead-zone call, so the checks above pass. The port's stick from those
-    // bytes is a little off the game's eight ways (0.45 degrees straight, 45.2
-    // diagonally): a replay walked by it would drift from the battle it
-    // recorded. Last, so that D012_TRACE_WALK's "replay" says the rest passed.
-    if (pad_replay_playing(g)) return g_walk_refusal = "replay", false;
+    // A replay playing with its track (d012_replay.cpp): its sticks are the
+    // battle's own bytes, and it walks by the rules it was recorded with.
+    const replay::Rules *played = replay::playback_rules(g);
+    // Battle fighters walk by the stick only with D012_SMOOTH_STICK_BATTLE=1
+    // (analog-movement.md section 8).
+    const bool battle_analog = played != nullptr ? (played->switches & replay::kAnalogWalk) != 0u : in_battle_too();
+    if (!battle_analog && battle_fighter(g, walker)) return g_walk_refusal = "battle", false;
+    // Without a track, a saved replay plays its fighters' pads from eight-way
+    // bits, each stick rebuilt as 0, 127 or 254 a side (main 0x08872304),
+    // through this frame's dead-zone call, so the checks above pass. The
+    // port's stick from those bytes is a little off the game's eight ways
+    // (0.45 degrees straight, 45.2 diagonally): a replay walked by it would
+    // drift from the battle it recorded. Last, so that D012_TRACE_WALK's
+    // "replay" says the rest passed.
+    if (pad_replay_playing(g) && played == nullptr) return g_walk_refusal = "replay", false;
     g_walk_refusal = "";
     return true;
 }

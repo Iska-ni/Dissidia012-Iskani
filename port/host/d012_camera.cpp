@@ -568,12 +568,16 @@ void run_free_input(Guest *g, const decomp::CallState &in, GuestRegs &) {
     PadAnalog stick{};
     const bool analog = decomp::analog_walker(g_ld32(g, camera + CAM_OWNER), &stick);
     const Options &o = options();
-    const bool zoned = follow_zone_on() && analog;
+    // A replay playing with its track follows with the zone it was recorded
+    // with (d012_replay.cpp), whatever the setting is now.
+    const replay::Rules *played = replay::playback_rules(g);
+    const float zone_degrees = played != nullptr ? played->follow_degrees : follow_degrees();
+    const bool zoned = zone_degrees > 0.0f && analog;
     // The ramp, half the zone, ends (33.75 degrees by default) short of
     // where the game's follow settles for a diagonal push (about 35 degrees,
     // the walker's facing lagging its walk while the camera turns), so a
     // diagonal still turns at the game's full rate.
-    const CameraFollowZone zone{o.follow_dead_zone * kDegrees, o.follow_dead_zone * 0.5f * kDegrees};
+    const CameraFollowZone zone{zone_degrees * kDegrees, zone_degrees * 0.5f * kDegrees};
     CameraFollowTrace t{};
     camera_free_input(g, mode, camera, zoned ? &zone : nullptr, &t);
     if (o.trace_follow) trace_follow(g, mode, camera, t, zoned, analog, stick);

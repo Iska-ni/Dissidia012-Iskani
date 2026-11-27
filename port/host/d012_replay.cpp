@@ -175,6 +175,161 @@ void log_line(const std::string &text) {
     std::fflush(stdout);
 }
 
+// ---- Playback --------------------------------------------------------------------
+
+// The track of the PCREPLAY.BIN loaded last, held for its playback.
+struct Held {
+    bool held = false;
+    std::string folder;
+    Track track;
+};
+
+Held &held() {
+    static Held h;
+    return h;
+}
+
+// A saved replay playing: FIELD's mode 9 and the replay's state 2, its
+// player's clock (+0xBDE4) the frame the injection is feeding.
+bool playing_battle(Guest *g, Recorder &r) {
+    if (!in_ram(g, G_BATTLE, 4u)) return false;
+    r.field = g_ld32(g, G_BATTLE);
+    if (!in_ram(g, r.field, FIELD_REPLAY + 4u)) return false;
+    if (g_ld32s(g, r.field + FIELD_MODE) != FIELD_MODE_REPLAY) return false;
+    r.replay = g_ld32(g, r.field + FIELD_REPLAY);
+    if (!in_ram(g, r.replay, REPLAY_FLAGS + 4u)) return false;
+    r.state = g_ld32s(g, r.replay + REPLAY_STATE);
+    if (r.state != REPLAY_STATE_PLAYING) return false;
+    const std::int32_t clock = g_ld32s(g, r.replay + REPLAY_PLAY_FRAME);
+    if (clock < 0) return false;
+    r.clock = static_cast<std::uint32_t>(clock);
+    return true;
+}
+
+// The playback under way: whether the held track plays with it.
+struct Playback {
+    bool at_start = false;  // its frame 0 seen (a rewind zeroes the clock again)
+    bool attached = false;  // the held track plays with it
+    bool dropped = false;   // a frame's bits differed: the rest plays as the game's bits give
+    std::uint32_t swaps = 0u, kept = 0u, last_clock = 0u;
+    // For D012_TRACE_REPLAY_TRACK: the dead-zone calls each fighter's pad got
+    // a frame (the injection's: one a frame).
+    std::array<std::vector<std::uint16_t>, 2> calls;
+};
+
+Playback &playback() {
+    static Playback p;
+    return p;
+}
+
+// The key of the replay object in memory, as of its file: the plaintext is
+// the object from +0x0000 to +0xBDB8 after the save code's 0xE8 bytes
+// (docs/research/replay-module.md 5).
+std::optional<std::uint64_t> object_key(Guest *g, gaddr replay) {
+    constexpr std::uint32_t kObject = REPLAY_STATE;  // +0x0000..+0xBDB8
+    if (!in_ram(g, replay, kObject)) return std::nullopt;
+    std::vector<std::uint8_t> plain(kNativeSize, 0u);
+    plain[0] = 1u;
+    plain[4] = static_cast<std::uint8_t>(kNativeSize & 0xFFu);
+    plain[5] = static_cast<std::uint8_t>((kNativeSize >> 8) & 0xFFu);
+    std::memcpy(plain.data() + 0xE8u, g_ptr(g, replay, kObject), kObject);
+    return native_key(plain);
+}
+
+void trace_playback(const Playback &pb) {
+    if (!tracing() || !pb.attached) return;
+    for (int i = 0; i < 2; ++i) {
+        const auto &calls = pb.calls[static_cast<std::size_t>(i)];
+        std::uint32_t never = 0u, once = 0u, more = 0u;
+        for (std::uint32_t f = 0; f <= pb.last_clock && f < calls.size(); ++f) {
+            if (calls[f] == 0u) ++never;
+            else if (calls[f] == 1u) ++once;
+            else ++more;
+        }
+        std::printf("[replay] played fighter %d: frames 0 to %u, a call once %u, more %u, never %u\n", i, pb.last_clock,
+                    once, more, never);
+    }
+    std::printf("[replay] played: %u stick slots swapped in, %u left as the game rebuilt them%s\n", pb.swaps, pb.kept,
+                pb.dropped ? "; the track was dropped" : "");
+    std::fflush(stdout);
+}
+
+// Frame 0 of a playback (its start, or a rewind): the held track plays with
+// it when it is this replay's.
+void start_playback(Guest *g, const Recorder &r) {
+    Playback &pb = playback();
+    trace_playback(pb);
+    pb = Playback{};
+    pb.at_start = true;
+    const Held &h = held();
+    if (!h.held) {
+        if (tracing()) log_line("a replay plays without a track: none was loaded with it");
+        return;
+    }
+    const auto key = object_key(g, r.replay);
+    if (!key || *key != h.track.key) {
+        char line[128];
+        std::snprintf(line, sizeof line, "a replay plays without a track: its key %016llX is not the held track's",
+                      static_cast<unsigned long long>(key.value_or(0u)));
+        log_line(line);
+        return;
+    }
+    pb.attached = true;
+    log_line(h.folder + ": playing with its track, " + std::to_string(h.track.frames) + " frames");
+}
+
+// The injection (main 0x08872304) polls a fighter's pad with the stick
+// bytes it rebuilt from the frame's bits (0, 127 or 254 an axis): the
+// track's bytes for that frame go in their place, when they give the same
+// bits.
+void play_call(Guest *g, const Recorder &r, gaddr out, gaddr in) {
+    const int fighter = fighter_of(g, r.field, out);
+    if (fighter < 0) return;
+    Playback &pb = playback();
+    if (r.clock == 0u) {
+        if (!pb.at_start) start_playback(g, r);
+    } else {
+        pb.at_start = false;
+    }
+    if (!pb.attached || pb.dropped) return;
+    const auto i = static_cast<std::size_t>(fighter);
+    pb.last_clock = std::max(pb.last_clock, r.clock);
+    if (tracing()) {
+        auto &calls = pb.calls[i];
+        if (calls.size() <= r.clock) calls.resize(r.clock + 1u);
+        if (calls[r.clock] < 0xFFFFu) ++calls[r.clock];
+    }
+    const Track &track = held().track;
+    const auto &slots = track.sticks[i];
+    if (r.clock >= slots.size() || !slots[r.clock].present) return;
+    const StickSlot &slot = slots[r.clock];
+    std::uint8_t rx = 0u, ry = 0u;
+    if (!in_ram(g, in, 8u) || !byte_of(ldf(g, in), rx) || !byte_of(ldf(g, in + 4u), ry)) {
+        ++pb.kept;
+        return;
+    }
+    const float dz = track.rules.game_dead_zone;
+    if (stick_directions(rx, ry, dz) != stick_directions(slot.x, slot.y, dz)) {
+        // At frame 0 the menu's hand-off clears the pads through the same
+        // injection before the playback runs: leave that call alone.
+        if (r.clock == 0u) {
+            ++pb.kept;
+            return;
+        }
+        pb.dropped = true;
+        char line[160];
+        std::snprintf(line, sizeof line,
+                      "fighter %d's stick at frame %u gives other bits than the replay (%u,%u against %u,%u): the "
+                      "rest plays as the game's bits give",
+                      fighter, r.clock, slot.x, slot.y, rx, ry);
+        log_line(line);
+        return;
+    }
+    g_stf(g, in, static_cast<float>(slot.x));
+    g_stf(g, in + 4u, static_cast<float>(slot.y));
+    ++pb.swaps;
+}
+
 } // namespace
 
 bool track_on() {
@@ -185,6 +340,15 @@ bool track_on() {
 void dead_zone_call(Guest *g, gaddr out, gaddr in) {
     if (!track_on()) return;
     Recorder r;
+    if (playing_battle(g, r)) {
+        play_call(g, r, out, in);
+        return;
+    }
+    // A playback that has stopped (the system pad is polled every frame).
+    if (Playback &pb = playback(); pb.at_start || pb.attached) {
+        trace_playback(pb);
+        pb = Playback{};
+    }
     if (!recording_battle(g, r)) return;
     const int fighter = fighter_of(g, r.field, out);
     if (fighter < 0) return;
@@ -249,13 +413,19 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
         }
     }
     // The recording is this replay's when its sticks give the replay's own
-    // bits on every frame. (Edit, then Save data, of a replay loaded with its
-    // track: the plan's step 3.)
+    // bits on every frame. Otherwise the track loaded with a PCREPLAY.BIN is,
+    // when the key is its own: Edit, then Save data, of that replay.
     std::string why;
     if (!rec.started || !bits_match(track, data, why)) {
-        log_line(folder + ": REPLAY.BIN (the port's recording is not this replay's: " +
-                 (rec.started ? why : std::string("nothing recorded")) + ")");
-        return;
+        const Held &h = held();
+        if (h.held && h.track.key == *key && h.track.frames == *frames) {
+            track = h.track;
+            why.clear();
+        } else {
+            log_line(folder + ": REPLAY.BIN (the port's recording is not this replay's: " +
+                     (rec.started ? why : std::string("nothing recorded")) + ")");
+            return;
+        }
     }
     if (!needed(track, why)) {
         log_line(folder + ": REPLAY.BIN (" + why + ")");
@@ -267,6 +437,69 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
     replaces = "REPLAY.BIN";
     log_line(folder + ": PCREPLAY.BIN, " + std::to_string(*frames) + " frames and a track of " +
              std::to_string(bytes.size()) + " bytes (" + why + ")");
+}
+
+std::string file_to_load(const std::string &, const std::string &file, const std::vector<std::string> &held_files) {
+    if (!track_on() || file != "REPLAY.BIN") return {};
+    const auto holds = [&](const char *name) {
+        return std::find(held_files.begin(), held_files.end(), name) != held_files.end();
+    };
+    // A PSP or an older port may have left a REPLAY.BIN beside a
+    // PCREPLAY.BIN: the game's own file wins (3.5, both files in one folder).
+    if (holds("REPLAY.BIN")) return "REPLAY.BIN";
+    if (holds("PCREPLAY.BIN")) return "PCREPLAY.BIN";
+    return {};
+}
+
+bool after_load(const std::string &folder, const std::string &file, std::span<const std::uint8_t> data,
+                std::string &reason) {
+    if (!track_on()) return true;
+    if (file == "REPLAY.BIN") {
+        held() = Held{};
+        return true;
+    }
+    if (file != "PCREPLAY.BIN") return true;
+    held() = Held{};
+    if (data.size() < kNativeSize || !is_native(data.first(kNativeSize))) {
+        reason = "its replay data is damaged";
+        log_line(folder + ": PCREPLAY.BIN refused, " + reason);
+        return false;
+    }
+    const auto native = data.first(kNativeSize);
+    const DecodeResult decoded = decode(data.subspan(kNativeSize));
+    if (decoded.status != Decoded::Ok) {
+        reason = decoded.status == Decoded::Newer ? "made by a newer version (" + decoded.reason + ")"
+                                                  : "its track is damaged (" + decoded.reason + ")";
+        log_line(folder + ": PCREPLAY.BIN refused, " + reason);
+        return false;
+    }
+    const auto key = native_key(native);
+    std::string why;
+    if (!key || *key != decoded.track.key) {
+        reason = "its track is another battle's";
+    } else if (!bits_match(decoded.track, native, why)) {
+        reason = "its track does not give the replay's bits (" + why + ")";
+    }
+    if (!reason.empty()) {
+        log_line(folder + ": PCREPLAY.BIN refused, " + reason);
+        return false;
+    }
+    Held &h = held();
+    h.held = true;
+    h.folder = folder;
+    h.track = decoded.track;
+    log_line(folder + ": PCREPLAY.BIN loaded, a track of " + std::to_string(h.track.frames) + " frames held for its "
+             "playback");
+    return true;
+}
+
+const Rules *playback_rules(Guest *g) {
+    if (!track_on()) return nullptr;
+    const Playback &pb = playback();
+    if (!pb.attached || pb.dropped) return nullptr;
+    Recorder r;
+    if (!playing_battle(g, r)) return nullptr;
+    return &held().track.rules;
 }
 
 } // namespace d012::replay
