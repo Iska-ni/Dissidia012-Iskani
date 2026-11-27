@@ -422,8 +422,8 @@ on a guessed input leaves nothing behind.
 - The same call checks the bits: the rebuilt bytes' against the track's (3.3). On a difference it logs, and the
   track is dropped for the rest of the playback; the game's own replay goes on, eight-way.
 - `walk_stick` refuses a replay ("replay") only when no track is attached.
-- `local_camera` answers for a fighter's camera while a track is attached, and `camera_stick` then gives that slot's
-  values, not the pad's.
+- While a track is attached, `camera_stick` gives a fighter's camera that fighter's recorded slot, not the pad's
+  (`camera_from_track`, before `local_camera`, which still answers no during a replay).
 - The rules are the track's, whatever the current settings: the dead zone, the follow zone, and the versions of 3.7.
 
 ### 4.2 Three things to see first
@@ -449,6 +449,10 @@ These are runtime traces at the start of the steps, not mapping:
    **Seen so far (V, recording only):** the player's camera wrote one slot a frame from about frame 400 on, never
    twice; the first 400 or so frames were not the port's to drive (`local_camera`). 30 frames of the right stick
    were kept. The playback half is step 4's.
+   **Seen (V, step 4):** in playback the player's camera was updated once a frame on every frame its battle recorded
+   (2,959 against 2,958 recorded: one frame more at the start, where the battle had not yet let the port drive it,
+   which gets no input either way), and the CPU's camera ran too, with no input. The clocks agree: every recorded
+   turn came back at its own update (below).
 
 If one of these fails, the fallback of 3.5 still stands: overrides of the recorder and the player.
 
@@ -512,7 +516,7 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      - `portablekit_savedata_tests` (14 new checks) and `d012_tests` (the track's) pass. Not built:
        `portablekit_host_check`, which stops on MSVC in `host/overlays.cpp` (Windows' `min`/`max`), a file this
        does not touch.
-3. **Load and play the left stick. Done 27 November** (uncommitted):
+3. **Load and play the left stick. Done 27 November:**
    - The before-load and after-load points, the attach, the swap, and `walk_stick`.
    - Done when 8.2's runs, replayed, walk as recorded frame for frame (`D012_TRACE_WALK`'s positions the same) and
      end the same. A `REPLAY.BIN` plays exactly as on `7362fa5a` (the same trace).
@@ -547,8 +551,33 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
        from its battle, as before: it has no track).
      - Not run: a refused load (step 5 makes the damaged and newer files), a battle walked by both fighters' sticks
        (local versus), the camera stream (step 4).
-4. **The camera stream.** Done when the right-stick test and a mouse test replay with the camera's yaw and distance
-   the same each frame (`D012_TRACE_STICK_CAMERA`), and the same walk.
+4. **The camera stream. Done 27 November** (uncommitted). Done when the right-stick test and a mouse test replay
+   with the camera's yaw and distance the same each frame (`D012_TRACE_STICK_CAMERA`), and the same walk.
+   - **What was added.** A camera's input is kept by the fighter that owns it (`CAM_OWNER` against FIELD's two
+     fighters), as 4.3 has it; step 2 kept it by the logical pad, the same for the player in a Quick Battle.
+     `camera_stick` asks `camera_from_track` first: while a replay plays with its track, a camera's input is the one
+     its battle recorded for that fighter at the player's clock (none where none was recorded), whatever the
+     viewer's stick, mouse and camera settings are. The values kept are the camera's own (after the dead zone, the
+     sensitivity, the inversions and the mouse's carry), so they are applied as they are. The free and lock-on
+     updates are hooked whenever the track is on, so a replay's turns play even with the right-stick camera off;
+     with it off, nothing live reaches them.
+   - **Seen (V).** Data `build/port/data-replay-step3`, Quick Battle Lightning against Lightning, scripts and logs in
+     `build/port/replay-step4` (`step4_run1.log`, `step4_run2.log`):
+     - Analog walk on, the lock-on camera: walking while the right stick turned it both ways and moved it closer
+       and further, then the mouse (which pushes the stick in lock-on) and a half push with a slow turn. Saved
+       `Replay08/PCREPLAY.BIN` (3,465 frames, an 867-byte track). Played: all 199 camera updates with input the same
+       as the battle's (mode, turn, closer, the yaw change and the distance), the 199 recorded inputs applied, and
+       all 281 moving frames at the battle's positions.
+     - Analog walk off, the free camera (L): an eight-way walk while the right stick turned it, moved it in and out,
+       the mouse turned it directly, and R3 recentred it (SELECT, which the game's own record keeps). The battle saved
+       `Replay09/PCREPLAY.BIN` because of the camera alone ("camera 0 turned by the stick or mouse from frame 473").
+       Played: all 203 camera lines the same (199 stick, 4 mouse), all 221 moving frames at the battle's positions.
+       Before this step such a battle replayed as a different fight (section 1).
+     - Played again from the beginning with the viewer holding the right stick and moving the mouse throughout: the
+       same 221 of 221; the viewer's input reached nothing.
+     - `d012_tests` pass.
+     - Not run: a replay played with Camera Edit's camera data (flag bit 1), local versus (both fighters' cameras),
+       online.
 5. **The two files.**
    - The `sceUtility` wrappers and the refusal's two messages (3.6).
    - Played: the three `REPLAY.BIN` test replays made before, and a `PCREPLAY.BIN` replay.

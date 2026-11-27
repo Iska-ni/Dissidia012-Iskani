@@ -83,6 +83,15 @@ int fighter_of(Guest *g, gaddr field, gaddr out) {
     return -1;
 }
 
+// Which fighter a battle camera belongs to: its owner (CAM_OWNER) against
+// FIELD's two fighters.
+int fighter_of_owner(Guest *g, gaddr field, gaddr owner) {
+    if (owner == 0u) return -1;
+    for (int i = 0; i < 2; ++i)
+        if (g_ld32(g, field + FIELD_FIGHTER0 + 4u * static_cast<std::uint32_t>(i)) == owner) return i;
+    return -1;
+}
+
 // The battle being recorded, and how often each slot was written (for
 // D012_TRACE_REPLAY_TRACK: once a frame, more after a rollback).
 struct Recording {
@@ -211,10 +220,12 @@ struct Playback {
     bool at_start = false;  // its frame 0 seen (a rewind zeroes the clock again)
     bool attached = false;  // the held track plays with it
     bool dropped = false;   // a frame's bits differed: the rest plays as the game's bits give
-    std::uint32_t swaps = 0u, kept = 0u, last_clock = 0u;
+    std::uint32_t swaps = 0u, kept = 0u, last_clock = 0u, camera_inputs = 0u;
     // For D012_TRACE_REPLAY_TRACK: the dead-zone calls each fighter's pad got
-    // a frame (the injection's: one a frame).
+    // a frame (the injection's: one a frame), and the updates of each
+    // fighter's camera.
     std::array<std::vector<std::uint16_t>, 2> calls;
+    std::array<std::vector<std::uint16_t>, 2> camera_calls;
 };
 
 Playback &playback() {
@@ -238,19 +249,23 @@ std::optional<std::uint64_t> object_key(Guest *g, gaddr replay) {
 
 void trace_playback(const Playback &pb) {
     if (!tracing() || !pb.attached) return;
-    for (int i = 0; i < 2; ++i) {
-        const auto &calls = pb.calls[static_cast<std::size_t>(i)];
+    const auto count = [&](const char *what, int i, const std::vector<std::uint16_t> &calls) {
         std::uint32_t never = 0u, once = 0u, more = 0u;
-        for (std::uint32_t f = 0; f <= pb.last_clock && f < calls.size(); ++f) {
-            if (calls[f] == 0u) ++never;
-            else if (calls[f] == 1u) ++once;
+        for (std::uint32_t f = 0; f <= pb.last_clock; ++f) {
+            const std::uint16_t c = f < calls.size() ? calls[f] : 0u;
+            if (c == 0u) ++never;
+            else if (c == 1u) ++once;
             else ++more;
         }
-        std::printf("[replay] played fighter %d: frames 0 to %u, a call once %u, more %u, never %u\n", i, pb.last_clock,
-                    once, more, never);
+        std::printf("[replay] played fighter %d's %s: frames 0 to %u, a call once %u, more %u, never %u\n", i, what,
+                    pb.last_clock, once, more, never);
+    };
+    for (int i = 0; i < 2; ++i) {
+        count("stick", i, pb.calls[static_cast<std::size_t>(i)]);
+        count("camera", i, pb.camera_calls[static_cast<std::size_t>(i)]);
     }
-    std::printf("[replay] played: %u stick slots swapped in, %u left as the game rebuilt them%s\n", pb.swaps, pb.kept,
-                pb.dropped ? "; the track was dropped" : "");
+    std::printf("[replay] played: %u stick slots swapped in, %u left as the game rebuilt them, %u camera inputs%s\n",
+                pb.swaps, pb.kept, pb.camera_inputs, pb.dropped ? "; the track was dropped" : "");
     std::fflush(stdout);
 }
 
@@ -363,20 +378,51 @@ void dead_zone_call(Guest *g, gaddr out, gaddr in) {
     put(rec.track.sticks[i], rec.stick_writes[i], r.clock, slot);
 }
 
-void camera_input(Guest *g, int pad, bool input, float turn, float closer, float yaw, float look_closer) {
-    if (!track_on() || pad < 0 || pad > 1) return;
+void camera_input(Guest *g, gaddr owner, bool input, float turn, float closer, float yaw, float look_closer) {
+    if (!track_on()) return;
     Recorder r;
     if (!recording_battle(g, r)) return;
     // Only while the replay task runs: battle phases 2 to 4.
     const std::int32_t phase = g_ld32s(g, r.field + FIELD_PHASE);
     if (phase < 2 || phase > 4) return;
+    const int fighter = fighter_of_owner(g, r.field, owner);
+    if (fighter < 0) return;
     Recording &rec = recording();
     if (!rec.started) return;
     CameraSlot slot{};
     slot.present = 1u;
     if (input) slot = CameraSlot{1u, turn, closer, yaw, look_closer};
-    const auto i = static_cast<std::size_t>(pad);
+    const auto i = static_cast<std::size_t>(fighter);
     put(rec.track.cameras[i], rec.camera_writes[i], r.clock, slot);
+}
+
+bool camera_from_track(Guest *g, gaddr owner, bool &input, float &turn, float &closer, float &yaw,
+                       float &look_closer) {
+    if (!track_on()) return false;
+    Playback &pb = playback();
+    if (!pb.attached || pb.dropped) return false;
+    Recorder r;
+    if (!playing_battle(g, r)) return false;
+    input = false;
+    turn = closer = yaw = look_closer = 0.0f;
+    const int fighter = fighter_of_owner(g, r.field, owner);
+    if (fighter < 0) return true;
+    const auto i = static_cast<std::size_t>(fighter);
+    if (tracing()) {
+        auto &calls = pb.camera_calls[i];
+        if (calls.size() <= r.clock) calls.resize(r.clock + 1u);
+        if (calls[r.clock] < 0xFFFFu) ++calls[r.clock];
+    }
+    const auto &slots = held().track.cameras[i];
+    if (r.clock >= slots.size() || !slots[r.clock].present) return true;
+    const CameraSlot &slot = slots[r.clock];
+    turn = slot.turn;
+    closer = slot.closer;
+    yaw = slot.yaw;
+    look_closer = slot.look_closer;
+    input = turn != 0.0f || closer != 0.0f || yaw != 0.0f || look_closer != 0.0f;
+    if (input) ++pb.camera_inputs;
+    return true;
 }
 
 void before_save(const std::string &folder, std::string &file, std::vector<std::uint8_t> &data,

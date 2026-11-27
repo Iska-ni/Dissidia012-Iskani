@@ -393,13 +393,20 @@ bool camera_stick_input(Guest *g, gaddr camera, float full, bool free, float &tu
 // What the right stick and the mouse ask of this camera, and, while a battle
 // is recorded, that input kept with the replay (d012_replay.cpp): every
 // update of a camera the port drives, with or without input, so a frame run
-// again after a rollback writes its slot again.
+// again after a rollback writes its slot again. While a saved replay plays
+// with its track, the input is the one its battle recorded for this camera's
+// fighter, whatever the viewer's stick and settings are: the fighters walk
+// relative to their cameras, so the turns are part of the fight.
 bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, float &closer, Look &look) {
-    const bool input = camera_stick_input(g, camera, full, free, turn, closer, look);
     if (replay::track_on()) {
-        const int player = local_camera(g, camera);
-        if (player >= 0) replay::camera_input(g, player, input, turn, closer, look.yaw, look.closer);
+        bool played = false;
+        if (replay::camera_from_track(g, g_ld32(g, camera + CAM_OWNER), played, turn, closer, look.yaw, look.closer))
+            return played;
     }
+    // The hooks run with the right-stick camera off only for replays (Install).
+    const bool input = options().enabled && camera_stick_input(g, camera, full, free, turn, closer, look);
+    if (replay::track_on() && local_camera(g, camera) >= 0)
+        replay::camera_input(g, g_ld32(g, camera + CAM_OWNER), input, turn, closer, look.yaw, look.closer);
     return input;
 }
 
@@ -610,7 +617,10 @@ struct Install {
         // calls it by lookup; the original update calls it inline.
         const bool follow = follow_zone_on() || o.trace_follow;
         std::vector<decomp::Override> overrides;
-        if (o.enabled) {
+        // A replay with its track replays the camera's turns even with the
+        // right-stick camera off now (d012_replay.cpp); with it off, nothing
+        // live reaches the hooks (no stick read, no mouse).
+        if (o.enabled || replay::track_on()) {
             overrides.push_back({F_FREE_UPDATE, "camera_free_update", decomp::Module::BattleOverlay,
                                  decomp::Returns::Nothing, &run_free, true, nullptr,
                                  o.verify_hook ? nullptr : &check_free});

@@ -28,12 +28,20 @@ namespace d012::replay {
 // battle, the bytes go into that fighter's slot at the recorder's clock.
 void dead_zone_call(Guest *g, gaddr out, gaddr in);
 
-// A battle camera's update took its input (d012_camera.cpp, camera_stick):
-// `pad` is the logical pad the camera listens to (0 or 1), `input` whether
+// A battle camera the port drives took its input (d012_camera.cpp,
+// camera_stick): `owner` is the camera's owner (CAM_OWNER), `input` whether
 // the right stick or the mouse asked anything of it, and the four values what
-// they asked. While the game records a battle, they go into that camera's
-// slot at the recorder's clock.
-void camera_input(Guest *g, int pad, bool input, float turn, float closer, float yaw, float look_closer);
+// they asked, after the player's camera settings. While the game records a
+// battle, they go into the owning fighter's camera slot at the recorder's
+// clock.
+void camera_input(Guest *g, gaddr owner, bool input, float turn, float closer, float yaw, float look_closer);
+
+// While a saved replay plays with its track: true, and the camera input its
+// battle recorded for this camera's fighter at the player's clock (`input`
+// false where there was none). False otherwise: the camera takes its input as
+// it would.
+[[nodiscard]] bool camera_from_track(Guest *g, gaddr owner, bool &input, float &turn, float &closer, float &yaw,
+                                     float &look_closer);
 
 // GameProfile::save_files: before a save is written. A replay whose battle
 // needs its track becomes PCREPLAY.BIN, the game's data followed by the
