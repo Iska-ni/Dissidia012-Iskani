@@ -485,8 +485,12 @@ void play_call(Guest *g, const Recorder &r, gaddr out, gaddr in) {
 
 } // namespace
 
+// On unless D012_REPLAY_TRACK=0.
 bool track_on() {
-    static const bool on = flag("D012_REPLAY_TRACK");
+    static const bool on = [] {
+        const char *text = std::getenv("D012_REPLAY_TRACK");
+        return text == nullptr || *text == '\0' || std::strcmp(text, "0") != 0;
+    }();
     return on;
 }
 

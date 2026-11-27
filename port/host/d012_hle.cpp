@@ -171,7 +171,7 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     discord::install(hle);
     dialogs::install(hle);
     // A refused replay's message, over the save utility's status
-    // (d012_replay.cpp; D012_REPLAY_TRACK=1 for now).
+    // (d012_replay.cpp; not with D012_REPLAY_TRACK=0).
     replay::install(hle);
     // A mod's abilities kept out of the save file (d012_mod_abilities.cpp):
     // after the dialogs, so it wraps their save utility polls.

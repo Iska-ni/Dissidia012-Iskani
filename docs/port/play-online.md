@@ -209,8 +209,9 @@ players' files with the report. **Log every call and packet**, just above it, pu
 that log while it is on.
 
 **"This battle cannot start: the other player's game differs in ..."** The two games are not the same: update both
-to the same release, and use the same mods that change the game. The notice names what differs; here, one player had
-turned analog walking in battle on:
+to the same release, and use the same mods that change the game. The notice names what differs; here (an older
+release), one player had turned analog walking in battle on. Analog movement in battle no longer has to match: each
+player's own choice on the Controls page moves their own fighter.
 
 ![This battle cannot start: the other player's game differs in analog walking in battle (D012_SMOOTH_STICK_BATTLE), with an OK button](../images/online-differs.png)
 

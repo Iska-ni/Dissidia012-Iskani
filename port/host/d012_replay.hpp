@@ -3,8 +3,8 @@
 // writes a replay needing it as PCREPLAY.BIN in place of REPLAY.BIN, and its
 // load and playback with the track's stick bytes.
 //
-// D012_REPLAY_TRACK=1 turns it on (off by default until the plan's step 8).
-// Without it nothing here acts, and every replay is the game's REPLAY.BIN.
+// On by default; D012_REPLAY_TRACK=0 turns it off, and then nothing here acts
+// and every replay is the game's REPLAY.BIN.
 // D012_TRACE_REPLAY_TRACK=1 logs the recording's clocks and the playback's calls.
 // D012_TEST_REPLAY_DAMAGE=newer|crc|bits[,...] saves PCREPLAY.BIN files damaged
 // on purpose, one each in turn, to see a refused load.
@@ -69,7 +69,7 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
                               std::span<const std::uint8_t> data, std::string &reason);
 
 // The save utility's status poll wrapped, for a refused replay's message
-// (d012_hle.cpp; with D012_REPLAY_TRACK=1 only).
+// (d012_hle.cpp; not with D012_REPLAY_TRACK=0).
 void install(portablekit::HleRegistrar &hle);
 
 // While a saved replay plays with its track: the rules its battle was

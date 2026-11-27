@@ -520,11 +520,14 @@ said so.
   - mods that change the game: `disc` and the identity of a mod's disc ([disc mods](disc-mods.md#online)), empty
     for the game's own disc, as copies before disc mods send. The mods folder holds music only, which may differ;
   - the test switches that change how a fighter or a camera moves (`D012_NO_RIGHT_STICK_CAMERA`,
-    `D012_NO_SMOOTH_STICK`, `D012_SMOOTH_STICK_BATTLE`, `D012_CAMERA_FOLLOW_DEADZONE`).
+    `D012_NO_SMOOTH_STICK`, `D012_STICK_DEAD_ZONE`, `D012_CAMERA_FOLLOW_DEADZONE`). `D012_SMOOTH_STICK_BATTLE` was
+    one until the analog walk in battle became each player's own (`analog-movement.md` 8.10).
   Saves and official DLC may differ. The split-screen field of view does not count: it scales only the split view.
 - **Each player's own camera settings.** HELLO and WELCOME carry the sender's right-stick camera settings (dead zone,
   sensitivity, inverted axes); both copies turn each fighter's camera with that player's. Before, both used the
-  defaults.
+  defaults. The same flags byte carries the sender's Analog movement in battle (bit 4), and both copies walk each
+  fighter by its player's (`analog-movement.md` 8.10). A copy from before ignores the bit, so it refuses such a
+  battle by its must-match list anyway (the list changed).
 - **The waiting screen** (PortableKit patch 0073, `ui::wait_over_game`). A wait for the other copy longer than half a
   second, as the battle links or in it, becomes a band over the last frame: "Waiting for the other player... N s",
   and a hint to hold back (B, or Esc) to leave, with a bar that fills over a second. The game stands still behind it

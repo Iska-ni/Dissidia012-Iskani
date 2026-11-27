@@ -127,8 +127,8 @@ dead-zone probes differ although the function was right).
 | Variable | What it does |
 | --- | --- |
 | `D012_NO_SMOOTH_STICK=1` | Off: neither override is registered; the game's own functions run (through the lookup, as above). Also turns off the camera follow's dead zone (section 7) |
-| `D012_STICK_DEAD_ZONE=F` | The radial dead zone, a fraction of the nub's range; default 0.1. Must match between online copies while fighters walk by the stick (section 8.6) |
-| `D012_SMOOTH_STICK_BATTLE=1` | Also in battle. **Off by default**: a battle records its replay as the eight-way bits only (main `0x08889628` -> `0x088CA680`, 15 bits a frame), so a battle steered by the stick's real angle replays as a different fight (V, section 8.2). Online, the port's link carries the full sticks (section 8.3) |
+| `D012_STICK_DEAD_ZONE=F` | The radial dead zone, a fraction of the nub's range; default 0.1. Must match between online copies (section 8.6) |
+| `D012_SMOOTH_STICK_BATTLE=0` or `1` | In battle too. **On by default** since the replay track (section 8.10): Controls > **Analog movement in battle** (settings.ini `game.analog_battle`) decides, and the variable sets it instead (the row then shows "Set by D012_SMOOTH_STICK_BATTLE"). A battle goes by the setting as it reached its phase 2; a change during it counts from the next |
 | `D012_TRACE_WALK=1` | Logs every moving frame of the walk (and the pad's action table once), with the walker's and the other fighter's positions (`foe=`) and the replay clocks |
 | `D012_TRACE_PAD_CALLS=1` | Puts the pad accessors in as decompiled C and logs each caller and mask once |
 | `D012_TRACE_PAD_HITS=1` | With the switch above: also each accessor call that answers yes, at most every half second for a caller and mask (section 8.9) |
@@ -283,12 +283,15 @@ swinging facing, 10 to 14 degrees); the zone column is frames 15 to 240 there (`
 > 26 November 2026. What stands between battle and the analog walk (`D012_SMOOTH_STICK_BATTLE=1`), measured where a
 > run could show it. Four small changes came of it (8.6); the rest are the owner's choices (8.7). Battle stays
 > eight-way by default.
+>
+> 27 November: battle walks by the stick by default now, with a Controls row to turn it off; replays keep the
+> port's input (`replay-input-track.md`), and online each player's own choice moves their own fighter (8.10).
 
 ### 8.1 Summary
 
 | Where | With the analog walk in battle | State |
 | --- | --- | --- |
-| Saved replays | A replay keeps eight-way bits; an analog battle replays as a different fight | V; the blocker |
+| Saved replays | A replay keeps eight-way bits; an analog battle replays as a different fight | V; fixed by the replay track (`replay-input-track.md`) |
 | Saved replays, today | The right-stick camera (on by default) is not recorded either: an eight-way battle whose camera it turned replays as a different fight | V (`replay-input-track.md` 1) |
 | Playing a replay | Every check of the walk passed, so the analog walk would have steered eight-way replays off too | V; fixed (8.6) |
 | Online, the port's link | Both copies get the full sticks and work out the same walk | I (the code); not run |
@@ -352,7 +355,7 @@ bytes on both. The port's stick is worked out from those bytes only (`pad_smooth
 code. Watchers get both pads from the leading fighter's stream (STREAM, the same 16 bytes). Both fighters' cameras,
 which the walk is relative to, run on both copies from the injected pads (`d012_camera.cpp`, `local_camera`).
 Must-match items already covered the smooth stick, `D012_SMOOTH_STICK_BATTLE` and the camera follow; the dead zone is
-added (8.6).
+added (8.6). Since 8.10 the analog walk is each player's own and no longer an item.
 
 **The game's own exchange** (I). A battle others watch with no relay to stream through (`online.battle_link`) stays on
 the game's 16-bit words (`0x0890D664`), whose unpacker writes each stick as 0x00, 0x80 or 0xFF. From those the port's
@@ -494,6 +497,28 @@ Scripts in `build/port/analog-inputs`: `start.ps1` (the switches above), `step.p
 marks in `marks.txt`), `tests2.py GROUP` (the test groups), `analyze2.py LOG PREFIX` (attack, bits and flags per test),
 `motion.py LOG PREFIX` (dodge and dash travel), `cropsheet.py`; logs `inputs1.log` to `inputs4.log`. In split screen
 the input script's frames run at about 30 a second, and a jump needs a press of 8 frames.
+
+### 8.10 On by default (step 8 of the replay plan)
+
+27 November, the owner's choice: the analog walk in battle on by default, with a row to turn it off, effective from
+the next battle, each player's own online. `replay-input-track.md` step 8 lists what was seen.
+
+- **The row.** Controls > Battle > **Analog movement in battle**, On by default, kept in settings.ini as
+  `game.analog_battle`. It is added through a new PortableKit hook, `ui::add_controls_rows`, after the gamepad's
+  rows and before the player's name. `D012_SMOOTH_STICK_BATTLE=0` or `1` sets it instead; `D012_NO_SMOOTH_STICK=1`
+  greys it out too.
+- **From the next battle.** `latch_battle_analog` (each dead-zone call) follows the setting until FIELD's phase is
+  2, where the replay task starts, and holds it to the battle's end. A battle's replay records the rule it was
+  fought by (`note_rules`, which reads it from the recorder's state 0, phase 2), so it cannot change mid-recording.
+  The log says "[pad] this battle: analog movement on/off" once a battle.
+- **Online, each player's own.** The camera settings' flags byte, sent in HELLO and WELCOME, carries the sender's
+  choice (bit 4); the leading copy's stream passes both players' on to watchers. In a Communication Mode battle
+  (FIELD mode 5) on the port's link, `walk_stick` walks each fighter by its own player's choice: logical pad 0 is
+  player 0's, pad 1 player 1's, the same on both copies. On the game's own exchange the other copy's choice is not
+  known and its sticks arrive as eight-way bytes, so neither fighter walks by the stick there. The must-match item
+  for `D012_SMOOTH_STICK_BATTLE` is gone; the dead zone stays one, always.
+- **Replays.** The track is on by default too (`D012_REPLAY_TRACK=0` turns it off): a battle the native bits
+  cannot replay saves as `PCREPLAY.BIN`, one they can as `REPLAY.BIN`.
 
 ## Reproduce
 

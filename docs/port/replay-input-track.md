@@ -379,7 +379,8 @@ also leaves the direct calls into unit 49 as they are, so there is no slower cal
 | The refusal's message | the port's `sceUtility` savedata wrappers, `d012_dialogs` | 3.6 |
 | Tests | `port/tests/d012_tests.cpp`; PortableKit's `savedata_tests` | Each step's, in 4.4 |
 
-A switch, `D012_REPLAY_TRACK=1`, turns the track on until step 8. Without it the port does as it does today.
+A switch, `D012_REPLAY_TRACK`, turned the track on until step 8. Since step 8 it is on by default, and
+`D012_REPLAY_TRACK=0` turns it off: then the port does as before the track.
 
 **Recording.** The pad poll runs before the replay task (section 2), so at each dead-zone call the recorder's clock
 is the frame the recorder is about to record.
@@ -727,6 +728,24 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
 8. **Then** the analog walk in battle by default (the half push as it is: the owner's choice in 8.7), and the track on
    by default. The Linux and Android builds take the PortableKit patch like the others, and `d012_tests` run on the
    Linux build too.
+   - **The owner's choices (27 November).** A Controls row to turn the analog walk off, effective from the next
+     battle; online, each player's own choice moves their own fighter; the track with no row, always on. Built as
+     `analog-movement.md` 8.10 says (PortableKit patch 0128 adds the Controls page's hook).
+   - **Seen (V), 27 November.** Windows, clang, data `build/port/data-replay-step8` (a copy of the step 7 data),
+     neither `D012_SMOOTH_STICK_BATTLE` nor `D012_REPLAY_TRACK` set; scripts and logs in `build/port/replay-step8`:
+     - Controls shows Battle > Analog movement in battle, On, with its description.
+     - A Quick Battle (Lightning against a minimal Lv4 CPU, Sky Fortress Bahamut) started with "this battle:
+       analog movement on" and the recording's switches 7; a stick at 26.7 degrees walked at 26.7 (`input=port`).
+     - Turned Off from the pause menu mid-fight: settings.ini got `game.analog_battle=0`, and the fight went on
+       walking by the stick (54 frames at 26.7 after the change).
+     - Its replay saved as `PCREPLAY.BIN` (7,565 frames, "fighter 0 walked by the stick from frame 272").
+     - The rematch started with "analog movement off" and switches 6; a stick at 26.6 degrees walked at 0
+       (`input=game`), and a 0.6 push did not walk. Its replay saved as `REPLAY.BIN`.
+     - The first battle's replay, played with the setting still Off, used its track and matched the battle on all
+       1,720 moving frames (`clockmatch.py`).
+     - `d012_tests` pass.
+   - **Not run:** an online battle with the players' choices different (two copies, the owner there); Linux and
+     Android builds; the Steam Deck.
 
 ## 5. Open questions
 

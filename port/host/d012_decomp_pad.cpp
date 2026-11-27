@@ -18,23 +18,41 @@
 // D012_TRACE_PAD_CALLS=1   the accessors in, each caller and mask logged once.
 // D012_TRACE_WALK=1        every walk input logged: stick, direction used,
 //                          result, the walker's position.
+//
+// Battle fighters walk by the stick too, with Controls > Analog movement in
+// battle (on by default; settings.ini game.analog_battle):
+// D012_SMOOTH_STICK_BATTLE=0 or 1 sets it instead, and the row shows so.
 
+#include "d012_comm_battle.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_decomp_pad.hpp"
+#include "d012_net.hpp"
 #include "d012_replay.hpp"
+
+#include "../decomp/battle_camera.h"
 
 #include "../decomp/pad_types.h"
 #include "../decomp/replay_types.h"
 
+#include "install/user_data.hpp"
 #include "snapshot.hpp"
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+#include "ui/ui.hpp"
+#include "ui/widgets.hpp"
+#endif
 
 #include <any>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <filesystem>
+#include <iostream>
 #include <map>
 #include <set>
 #include <string>
@@ -104,11 +122,13 @@ bool stick_pushed(Guest *g, gaddr in) {
 }
 
 void trace_fighter(Guest *g, gaddr out);
+void latch_battle_analog(Guest *g);
 
 // The game's routine, and the port's stick kept beside it. The differential
 // test checks the first calls (at boot, the stick at rest) and, as a probe
 // of their own, calls with the stick pushed.
 void run_dead_zone_smooth(Guest *g, const CallState &in, GuestRegs &out) {
+    latch_battle_analog(g);
     trace_fighter(g, a(in, 0));
     if (verifying() && stick_pushed(g, a(in, 1)))
         verify_probe("pad_apply_dead_zone (stick pushed)", F_PAD_APPLY_DEAD_ZONE, Returns::Integer64, run_dead_zone, in,
@@ -135,10 +155,119 @@ bool battle_fighter(Guest *g, gaddr walker) {
            (g_ld32(g, battle + BATTLE_FIGHTER0) == walker || g_ld32(g, battle + BATTLE_FIGHTER1) == walker);
 }
 
-bool in_battle_too() {
-    static const bool on = flag("D012_SMOOTH_STICK_BATTLE");
-    return on;
+// ---- The analog walk in battle: the setting, and each battle's -------------
+
+constexpr const char *kAnalogBattleKey = "game.analog_battle";
+constexpr std::int32_t kFieldModeCommunication = 5;
+
+// D012_SMOOTH_STICK_BATTLE=0 or 1, or null when the player's setting decides.
+const char *analog_forced() {
+    const char *text = std::getenv("D012_SMOOTH_STICK_BATTLE");
+    return text != nullptr && *text != '\0' ? text : nullptr;
 }
+
+// Controls > Analog movement in battle, on by default; settings.ini's
+// game.analog_battle, which PortableKit's own settings leave alone.
+std::atomic<bool> &analog_setting() {
+    static std::atomic<bool> value{[] {
+        if (const char *text = analog_forced(); text != nullptr) return std::strcmp(text, "0") != 0;
+        try {
+            const std::filesystem::path dir = portablekit::install::user_data_directory();
+            if (!std::filesystem::exists(dir / portablekit::install::kSettingsFile)) return true;
+            const portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+            if (const auto found = entries.find(kAnalogBattleKey); found != entries.end()) {
+                const std::string &text = found->second;
+                return !(text == "0" || text == "off" || text == "false");
+            }
+        } catch (const std::exception &e) {
+            std::cerr << "[pad] settings.ini not read for " << kAnalogBattleKey << ": " << e.what() << "\n";
+        }
+        return true;
+    }()};
+    return value;
+}
+
+// The battle's own: the setting as it was until the battle reached its phase
+// 2 (where the replay task starts and the fighters can move), then held to
+// the battle's end. A change in the menu during a fight counts from the next,
+// and a battle's replay records the rules it was fought by (d012_replay.cpp's
+// note_rules reads it at the recording's start).
+struct BattleAnalog {
+    bool on = true;
+    bool held = false;
+};
+BattleAnalog &battle_analog_state() {
+    static BattleAnalog state{analog_setting().load()};
+    return state;
+}
+
+// Every poll: no battle, or one not yet at phase 2, follows the setting.
+void latch_battle_analog(Guest *g) {
+    BattleAnalog &b = battle_analog_state();
+    const gaddr battle = g_ld32(g, G_BATTLE);
+    const bool fighting = battle != 0u && (battle & 0x1FFFFFFFu) >= 0x08800000u &&
+                          g_ld32s(g, battle + FIELD_PHASE) >= 2;
+    if (!fighting) {
+        b.on = analog_setting().load(std::memory_order_relaxed);
+        b.held = false;
+        return;
+    }
+    if (!b.held) {
+        b.held = true;
+        if (smooth())
+            std::printf("[pad] this battle: analog movement %s (Controls > Analog movement in battle)\n",
+                        b.on ? "on" : "off");
+    }
+}
+
+bool in_battle_too() { return battle_analog_state().on; }
+
+// Whether a battle fighter, walked by `pad`, walks by the stick. A
+// Communication Mode battle on the port's link: by its own player's choice,
+// which each copy sends as the battle links (d012_net.cpp), so both copies
+// walk each fighter alike. One on the game's own exchange: never, since that
+// carries eight-way bits only and the other copy's choice is not known. Any
+// other battle: this copy's, as the battle began.
+bool battle_walks_analog(Guest *g, gaddr pad) {
+    const gaddr battle = g_ld32(g, G_BATTLE);
+    if (battle == 0u || g_ld32s(g, battle + FIELD_MODE) != kFieldModeCommunication) return in_battle_too();
+    if (!comm_battle::active(g)) return false;
+    const gaddr pads = g_ld32(g, G_PAD_MANAGER);
+    for (int player = 0; player < 2; ++player)
+        if (pad == pads + PAD_LOGICAL0 + PAD_LOGICAL_SIZE * static_cast<std::uint32_t>(player))
+            return net::battle::camera(player).analog_walk;
+    return false;
+}
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+// Controls > Battle, kept in settings.ini as PortableKit keeps its own.
+void controls_rows() {
+    namespace ui = portablekit::ui;
+    ui::section("Battle");
+    ui::RowOptions options;
+    options.description = "Your fighter walks where the left stick points, not only in eight directions. "
+                          "Online, each player's own choice moves their own fighter. Changes count from the next "
+                          "battle.";
+    if (analog_forced() != nullptr) {
+        options.disabled = true;
+        options.note = "Set by D012_SMOOTH_STICK_BATTLE";
+    } else if (!smooth()) {
+        options.disabled = true;
+        options.note = "Set by D012_NO_SMOOTH_STICK";
+    }
+    const bool on = analog_setting().load();
+    if (!ui::toggle_row("Analog movement in battle", on, options)) return;
+    analog_setting().store(!on);
+    try {
+        const std::filesystem::path dir = portablekit::install::user_data_directory();
+        portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+        entries[kAnalogBattleKey] = on ? "0" : "1";
+        portablekit::install::write_settings_file(dir, entries);
+    } catch (const std::exception &e) {
+        std::cerr << "[pad] settings.ini not written for " << kAnalogBattleKey << ": " << e.what() << "\n";
+    }
+}
+#endif
 
 bool walk_stick(Guest *g, gaddr walker, gaddr pad, PadAnalog &analog) {
     if (pad_muted(g)) return g_walk_refusal = "muted", false;
@@ -164,9 +293,10 @@ bool walk_stick(Guest *g, gaddr walker, gaddr pad, PadAnalog &analog) {
     // A replay playing with its track (d012_replay.cpp): its sticks are the
     // battle's own bytes, and it walks by the rules it was recorded with.
     const replay::Rules *played = replay::playback_rules(g);
-    // Battle fighters walk by the stick only with D012_SMOOTH_STICK_BATTLE=1
-    // (analog-movement.md section 8).
-    const bool battle_analog = played != nullptr ? (played->switches & replay::kAnalogWalk) != 0u : in_battle_too();
+    // Battle fighters walk by the stick as the battle's analog walk says
+    // (analog-movement.md section 8): the track's rules in its replay.
+    const bool battle_analog =
+        played != nullptr ? (played->switches & replay::kAnalogWalk) != 0u : battle_walks_analog(g, pad);
     if (!battle_analog && battle_fighter(g, walker)) return g_walk_refusal = "battle", false;
     // Without a track, a saved replay plays its fighters' pads from eight-way
     // bits, each stick rebuilt as 0, 127 or 254 a side (main 0x08872304),
@@ -505,6 +635,9 @@ struct Install {
             for (const Override &o : kFaithful) wanted.push_back(o);
         }
         add_overrides(wanted.data(), wanted.size(), !wanted.empty());
+#if defined(PORTABLEKIT_HAS_RENDERER)
+        portablekit::ui::add_controls_rows(&controls_rows);
+#endif
     }
 } install;
 
@@ -513,6 +646,8 @@ struct Install {
 bool smooth_stick_on() { return smooth(); }
 
 bool analog_in_battle() { return smooth() && in_battle_too(); }
+
+bool analog_battle_setting() { return smooth() && analog_setting().load(); }
 
 float stick_dead_zone() { return dead_zone(); }
 

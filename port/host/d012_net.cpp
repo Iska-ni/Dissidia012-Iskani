@@ -428,9 +428,22 @@ battle::Camera &my_camera() {
     return camera;
 }
 
+// The camera block's flags byte: 1 invert X, 2 invert Y, 4 the player's
+// fighter walks by the analog stick in battle.
+std::uint8_t camera_flags(const battle::Camera &camera) {
+    return static_cast<std::uint8_t>((camera.invert_x ? 1u : 0u) | (camera.invert_y ? 2u : 0u) |
+                                      (camera.analog_walk ? 4u : 0u));
+}
+
+void take_camera_flags(battle::Camera &camera, std::uint8_t flags) {
+    camera.invert_x = (flags & 1u) != 0u;
+    camera.invert_y = (flags & 2u) != 0u;
+    camera.analog_walk = (flags & 4u) != 0u;
+}
+
 // After HELLO's version and WELCOME's answers: f32 dead zone, f32
-// sensitivity, u8 inverts (1 X, 2 Y), u8 count, then each item's what and
-// value, each a u8 length and its bytes.
+// sensitivity, u8 flags (1 invert X, 2 invert Y, 4 analog walk in battle),
+// u8 count, then each item's what and value, each a u8 length and its bytes.
 void put_about(std::vector<std::uint8_t> &out) {
     const battle::Camera &camera = my_camera();
     for (const float value : {camera.dead_zone, camera.sensitivity}) {
@@ -439,7 +452,7 @@ void put_about(std::vector<std::uint8_t> &out) {
         out.resize(out.size() + 4u);
         put32(out, out.size() - 4u, bits);
     }
-    out.push_back(static_cast<std::uint8_t>((camera.invert_x ? 1u : 0u) | (camera.invert_y ? 2u : 0u)));
+    out.push_back(camera_flags(camera));
     const auto &items = matched();
     const std::size_t count = std::min<std::size_t>(items.size(), 255u);
     out.push_back(static_cast<std::uint8_t>(count));
@@ -470,8 +483,7 @@ std::optional<About> take_about(const std::uint8_t *data, std::size_t size) {
     // As the camera module bounds its own settings.
     about.camera.dead_zone = std::isfinite(values[0]) ? std::clamp(values[0], 0.0f, 0.9f) : 0.18f;
     about.camera.sensitivity = std::isfinite(values[1]) ? std::clamp(values[1], 0.05f, 4.0f) : 1.0f;
-    about.camera.invert_x = (data[8] & 1u) != 0u;
-    about.camera.invert_y = (data[8] & 2u) != 0u;
+    take_camera_flags(about.camera, data[8]);
     const std::size_t count = data[9];
     std::size_t at = 10u;
     const auto take_text = [&](std::string &text) {
@@ -807,7 +819,7 @@ void put_camera(std::vector<std::uint8_t> &out, std::size_t at, const battle::Ca
     put32(out, at, bits);
     std::memcpy(&bits, &camera.sensitivity, 4u);
     put32(out, at + 4u, bits);
-    out[at + 8u] = static_cast<std::uint8_t>((camera.invert_x ? 1u : 0u) | (camera.invert_y ? 2u : 0u));
+    out[at + 8u] = camera_flags(camera);
 }
 
 battle::Camera take_camera(const std::uint8_t *in) {
@@ -819,8 +831,7 @@ battle::Camera take_camera(const std::uint8_t *in) {
     }
     camera.dead_zone = std::isfinite(values[0]) ? std::clamp(values[0], 0.0f, 0.9f) : 0.18f;
     camera.sensitivity = std::isfinite(values[1]) ? std::clamp(values[1], 0.05f, 4.0f) : 1.0f;
-    camera.invert_x = (in[8] & 1u) != 0u;
-    camera.invert_y = (in[8] & 2u) != 0u;
+    take_camera_flags(camera, in[8]);
     return camera;
 }
 
@@ -1960,7 +1971,13 @@ void must_match(const std::string &what, const std::string &value) {
 
 std::vector<std::pair<std::string, std::string>> must_match_items() { return matched(); }
 
-void set_camera(const Camera &mine) { my_camera() = mine; }
+void set_camera(const Camera &mine) {
+    const bool analog_walk = my_camera().analog_walk;
+    my_camera() = mine;
+    my_camera().analog_walk = analog_walk;
+}
+
+void set_analog_walk(bool mine) { my_camera().analog_walk = mine; }
 
 Camera camera(int player) {
     if (watch_state().active) return watch_state().cameras[player == 0 ? 0 : 1];
