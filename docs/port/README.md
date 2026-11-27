@@ -228,6 +228,12 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   and Bloom, the previews follow the controller in your hands, and the pause screen credits the recompilation and
   Square Enix.
 
+## Data Install, off (27 November 2026)
+
+- [Data Install](data-install.md): choosing it says it is not needed and stays on Extras (main `0x08933DB0` gets
+  the install screens' own way back, mode 4), and an install already on the memory stick is not used. With one in
+  place, New Game's opening movie ended on a white screen (`D012_DATA_INSTALL=1` for the game's own).
+
 ## Next steps
 
 1. ~~Read PortableKit's sources.~~ Done; see above.
