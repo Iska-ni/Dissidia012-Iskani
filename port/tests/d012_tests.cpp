@@ -14,6 +14,7 @@
 #include "d012_discord_rules.hpp"
 #include "d012_dlc_packs_plan.hpp"
 #include "d012_frame_balance.hpp"
+#include "d012_jecht_timing_rules.hpp"
 #include "d012_json.hpp"
 #include "d012_manikin_rules.hpp"
 #include "d012_mod_manifest.hpp"
@@ -2171,6 +2172,127 @@ void test_summon_slots() {
 }
 
 // The 10 Skills cheat: the other page packed into the list's sixth slot.
+// Jecht timing's rules, on Jecht Rush's combo entries as the USA disc has them
+// (obj/p_ten200.objx `comb`, commands 500 to 529) and his attack records'
+// order; the strong windows are the ones measured in the game
+// (docs/port/jecht-timing.md).
+void test_jecht_timing() {
+    namespace jt = d012::jecht_timing::rules;
+    using S = jt::Stage;
+    const auto e = [](std::initializer_list<S> stages) { return jt::Entry{true, std::vector<S>(stages)}; };
+    const std::vector<jt::Entry> entries = {
+        // Ground (command 500 and the entries it enables).
+        e({{1628, 0, -1}, {1629, 8, 20}, {1630, 8, 20}}),
+        e({{1628, 0, -1}, {1629, 8, 20}, {1666, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 8, 20}, {1667, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 8, 20}, {1630, 26, 38}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1666, 26, 38}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1667, 26, 38}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1633, 36, 46}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1634, 36, 46}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1666, 44, 56}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1667, 44, 56}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1672, 34, 46}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1639, 44, 54}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1638, 44, 54}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1672, 52, 64}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1630, 8, 20}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1666, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1667, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1630, 26, 38}}),
+        // Air (command 520 and the entries it enables).
+        e({{1668, 0, -1}, {1669, 28, 40}, {1670, 28, 40}}),
+        e({{1668, 0, -1}, {1669, 28, 40}, {1672, 38, 48}}),
+        e({{1668, 0, -1}, {1669, 28, 40}, {1670, 46, 58}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1672, 42, 54}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1639, 52, 62}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1638, 52, 62}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1672, 60, 72}}),
+        e({{1668, 0, -1}, {1669, 46, 58}, {1670, 28, 40}}),
+        e({{1668, 0, -1}, {1669, 46, 58}, {1672, 38, 48}}),
+        e({{1668, 0, -1}, {1669, 46, 58}, {1670, 46, 58}}),
+        // Jecht Block: no windows to time.
+        e({{2086, 0, -1}, {2087, 0, -1}, {2088, 0, -1}}),
+    };
+    // Jecht's attack records in their order, and which are strong hits.
+    const std::vector<std::uint16_t> records = {1628, 1629, 1630, 1665, 1667, 1664, 1666, 1634, 1633,
+                                                1668, 1669, 1670, 1671, 1672, 1638, 1639, 2086, 2087, 2088};
+    const std::vector<const char *> names = {"LAND_LOW_1", "LAND_LOW_2", "LAND_LOW_3", "LAND_MIDDLE_UP_",
+                                             "LAND_MIDDLE_UP_", "LAND_MIDDLE_2", "LAND_MIDDLE_3", "LAND_HIGH_UP",
+                                             "LAND_HIGH", "AIR_LOW_1", "AIR_LOW_2", "AIR_LOW_3", "AIR_MIDDLE_2",
+                                             "AIR_MIDDLE_3", "AIR_HIGH_DOWN", "AIR_HIGH", "LAND_BLOCK_1",
+                                             "LAND_BLOCK_2", "LAND_BLOCK_3"};
+    const auto order = [&](std::uint16_t a) {
+        const auto it = std::find(records.begin(), records.end(), a);
+        return it == records.end() ? -1 : static_cast<int>(it - records.begin());
+    };
+    const auto tier = [&](std::uint16_t a) { return jt::tier_of_name(names[static_cast<std::size_t>(order(a))]); };
+    const auto is_strong_after_low = [&](std::uint16_t a) { return tier(a) == jt::kTierMiddle; };
+    const auto after = [&](std::uint16_t current) { return jt::follow_ups(entries, current, order, tier); };
+    const auto window_after = [&](std::uint16_t current) {
+        const auto f = after(current);
+        return jt::strong_window(f);
+    };
+
+    const auto low = after(1628);
+    expect(low.size() == 3 && low[0].attack == 1629 && low[0].windows.size() == 2 && low[1].attack == 1665 &&
+               low[2].attack == 1664,
+           "jecht: the first ground punch's follow-ups, in the records' order, windows once each");
+    // What the trials saw after the first ground punch, frame by frame. The
+    // rules leave out the selector's input condition, so the up version
+    // (1665) stands for the plain one the trials got (1664): both strong.
+    const struct { float frame; std::uint16_t attack; } seen[] = {
+        {8, 1629}, {16, 1629}, {18, 1629}, {20, 1665}, {24, 1665}, {26, 1629}, {34, 1629}};
+    for (const auto &s : seen) {
+        const jt::FollowUp *w = jt::winner(low, s.frame);
+        expect(w != nullptr && w->attack == s.attack && w->strong == is_strong_after_low(s.attack),
+               "jecht: the first ground punch at frame " + std::to_string(static_cast<int>(s.frame)));
+    }
+    expect(jt::winner(low, 6) == nullptr && jt::winner(low, 38) == nullptr, "jecht: nothing before 8 or from 38");
+
+    const struct { std::uint16_t current; jt::Window window; } windows[] = {
+        {1628, {20, 26}}, {1629, {20, 26}}, {1664, {38, 44}}, {1665, {46, 52}},
+        {1668, {40, 46}}, {1669, {40, 46}}, {1671, {54, 60}},
+    };
+    for (const auto &w : windows) {
+        const auto found = window_after(w.current);
+        expect(found && *found == w.window, "jecht: the strong window after " + std::to_string(w.current));
+    }
+    expect(!window_after(1630) && !window_after(1633) && !window_after(2086), "jecht: no strong window after a last hit or a block");
+
+    // A disabled entry does not count: without the MIDDLE entries, no strong window.
+    std::vector<jt::Entry> weak_only = entries;
+    for (jt::Entry &entry : weak_only)
+        if (entry.stages.size() > 1 && entry.stages[1].attack != 1629) entry.enabled = false;
+    expect(!jt::strong_window(jt::follow_ups(weak_only, 1628, order, tier)), "jecht: disabled entries left out");
+    expect(jt::tier_of_name("LAND_BLOCK_1") == jt::kTierNone && jt::tier_of_name("AIR_HIGH_DOWN") == jt::kTierHigh,
+           "jecht: tiers by name");
+
+    const jt::Window w{20, 26};
+    const jt::Judgement on = jt::judge(22, w), early = jt::judge(18, w), late = jt::judge(30, w);
+    expect(on.verdict == jt::Verdict::OnTime && early.verdict == jt::Verdict::Early &&
+               std::abs(early.ms_off - 33.33f) < 0.1f && late.verdict == jt::Verdict::Late &&
+               std::abs(late.ms_off - 66.67f) < 0.1f,
+           "jecht: a press judged against the window");
+    expect(std::abs(jt::ms(20) - 333.33f) < 0.1f && jt::checked_frame(18, 2) == 20, "jecht: milliseconds and the checked frame");
+
+    // The live counter: read at frame 16, a press is checked at 20 until the
+    // next read; the counter passes 20 halfway there, holds when the clock
+    // stops, and never runs past the next read's value.
+    expect(jt::live_frame(16, 2, 0.0f, true) == 19 && jt::live_frame(16, 2, 0.5f, true) == 20 &&
+               jt::live_frame(16, 2, 1.0f, true) == 21 && jt::live_frame(16, 2, 3.0f, true) == 21 &&
+               jt::live_frame(16, 2, -1.0f, true) == 19 && jt::live_frame(16, 2, 0.5f, false) == 20,
+           "jecht: the live counter between reads");
+    // Its colour is the verdict a press would get: early, then on time over
+    // the window's three checks, then late.
+    const jt::Window ground{20, 26};
+    expect(jt::judge(jt::live_frame(16, 2, 0.4f, true), ground).verdict == jt::Verdict::Early &&
+               jt::judge(jt::live_frame(16, 2, 0.6f, true), ground).verdict == jt::Verdict::OnTime &&
+               jt::judge(jt::live_frame(22, 2, 0.4f, true), ground).verdict == jt::Verdict::OnTime &&
+               jt::judge(jt::live_frame(22, 2, 0.6f, true), ground).verdict == jt::Verdict::Late,
+           "jecht: the live counter's colour against the window");
+}
+
 void test_skill_pages() {
     namespace sp = d012::skill_pages;
     // Every page the cheat can hold comes back as it went in.
@@ -2698,6 +2820,7 @@ int main(int argc, char **argv) {
     test_frame_balance();
     test_summon_slots();
     test_skill_pages();
+    test_jecht_timing();
     test_battle_cheats();
     test_package_index();
     test_original_moves();

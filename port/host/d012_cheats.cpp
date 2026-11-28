@@ -95,6 +95,10 @@ constexpr CheatChoice kBravery[] = {{nullptr, battle_cheat_codes::kBravery}};
 constexpr CheatChoice kInfiniteEx[] = {{nullptr, battle_cheat_codes::kInfiniteEx}};
 constexpr CheatChoice kInfiniteAssist[] = {{nullptr, battle_cheat_codes::kInfiniteAssist}};
 constexpr CheatChoice kLevel100[] = {{nullptr, battle_cheat_codes::kLevel100}};
+// Jecht timing: no codes. The port reads Jecht's attacks and shows when to
+// press (d012_jecht_timing.cpp); it writes nothing to the game. A switch (the
+// owner, 28 November: one level, not Times / Times and cue).
+constexpr CheatChoice kJechtTiming[] = {{nullptr, nullptr}};
 constexpr CheatChoice kEnemyBravery[] = {{nullptr, battle_cheat_codes::kEnemyBravery}};
 constexpr CheatChoice kEnemyMaxHp[] = {{nullptr, battle_cheat_codes::kEnemyMaxHp}};
 constexpr CheatChoice kEnemyNoEx[] = {{nullptr, battle_cheat_codes::kEnemyNoEx}};
@@ -122,6 +126,9 @@ constexpr BuiltinCheat kCheats[] = {
     {"bravery", kBattle, "Bravery 9,999", "Your Bravery stays at 9,999.", kBravery},
     {"infinite_ex", kBattle, "Infinite EX", "Your EX gauge stays full.", kInfiniteEx},
     {"infinite_assist", kBattle, "Infinite Assist", "Your Assist gauge stays full.", kInfiniteAssist},
+    {"jecht_timing", kBattle, "Jecht timing",
+     "Shows when to press Bravery for Jecht Rush's strong hits. The timer turns green when a press would be on time.",
+     kJechtTiming},
     {"level_100", kBattle, "Level 100", "Raises the fighter you battle with to level 100. It stays at level 100 when the cheat is off.", kLevel100},
     {"enemy_bravery", kOpponent, "Bravery 0", "The opponent's Bravery stays at 0.", kEnemyBravery},
     {"enemy_max_hp", kOpponent, "Max HP 100", "The opponent's maximum HP is 100.", kEnemyMaxHp},
@@ -144,6 +151,15 @@ std::uint32_t ap_after_battle() {
         return choice >= 1u && choice <= std::size(kApAmounts) ? kApAmounts[choice - 1u] : 0u;
     }
     return 0u;
+}
+
+bool jecht_timing_on() {
+    if (!portablekit::settings::current().cheats || portablekit::cheats::paused_online()) return false;
+    const portablekit::cheats::Overview overview = portablekit::cheats::overview();
+    if (!overview.available) return false;
+    for (std::size_t i = 0; i < std::size(kCheats) && i < overview.builtin.size(); ++i)
+        if (std::strcmp(kCheats[i].key, "jecht_timing") == 0) return overview.builtin[i].choice != 0u;
+    return false;
 }
 
 bool skill_pages_on() {
