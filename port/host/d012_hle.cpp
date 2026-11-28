@@ -6,6 +6,7 @@
 #include "d012_bloom.hpp"
 #include "d012_camera.hpp"
 #include "d012_comm_battle.hpp"
+#include "d012_data_install.hpp"
 #include "d012_dialogs.hpp"
 #include "d012_disc_mod.hpp"
 #include "d012_discord.hpp"
@@ -98,6 +99,9 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     // for the game's own disc.
     if (!portablekit::patched::active()) model_memory::reserve();
     register_suppreacc(hle);
+    // The game's Data Install, off: an install on the memory stick left
+    // unread, and choosing it answered with a notice (d012_data_install.cpp).
+    data_install::install(hle);
 
     // The development kit's GPI switches; a retail console reads 0. The game
     // reads them once at boot (main:0x08860D94).

@@ -11,6 +11,7 @@
 #include "cheats/cwcheat.hpp"
 #include "d012_battle_cheat_codes.hpp"
 #include "d012_battle_relay.hpp"
+#include "d012_data_install_rules.hpp"
 #include "d012_discord_rules.hpp"
 #include "d012_dlc_packs_plan.hpp"
 #include "d012_frame_balance.hpp"
@@ -991,6 +992,35 @@ void test_update_rules() {
     expect(!rules::sums_signed(message, good, std::string(key.size() - 1, 'f') + "e"), "another key's list is refused");
     expect(!rules::sums_signed(message, good, ""), "no key refuses everything");
     expect(!rules::sums_signed(message, good.substr(1), key), "a short signature is refused");
+}
+
+// The game's Data Install, off: which paths are kept from the game, and the
+// switch that brings it back (host/d012_data_install_rules.cpp).
+void test_data_install_rules() {
+    namespace rules = d012::data_install_rules;
+    expect(rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data"), "the install's folder is the install's");
+    expect(rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data/DISSINST.DAT") &&
+               rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data/PARAM.SFO"),
+           "so are its files");
+    expect(rules::is_install_path("ms0:/PSP/SAVEDATA/ULES01505Data/DISSINST.DAT"), "the European disc's too");
+    expect(rules::is_install_path("fatms0:/psp/savedata/ulus10566data") && rules::is_install_path("ms0://PSP/SAVEDATA/ULUS10566Data/"),
+           "any device, any case, extra slashes");
+    expect(!rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566GameData00/DISSIDIA.BIN") &&
+               !rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566GameData00"),
+           "the saves are not");
+    expect(!rules::is_install_path("ms0:/PSP/SAVEDATA") && !rules::is_install_path("ms0:/PSP/SAVEDATA/") &&
+               !rules::is_install_path("ms0:/PSP/GAME/ULUS10566/2f9c99ab.edat"),
+           "SAVEDATA itself and the DLC folder are not");
+    expect(!rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data2") &&
+               !rules::is_install_path("ms0:/PSP/SAVEDATA/ULU510566Data") &&
+               !rules::is_install_path("ms0:/OTHER/SAVEDATA/ULUS10566Data"),
+           "nor names that only look like it");
+    expect(rules::install_folder_of("ms0:/PSP/SAVEDATA/ULUS10566Data/DISSINST.DAT") == "ULUS10566Data" &&
+               rules::install_folder_of("ms0:/PSP/SAVEDATA/ULUS10566GameData00").empty(),
+           "the folder's name, for the log");
+    expect(!rules::offered(nullptr) && !rules::offered("") && !rules::offered("0"),
+           "unset, empty and 0 leave Data Install off");
+    expect(rules::offered("1"), "D012_DATA_INSTALL=1 offers the game's own");
 }
 
 // What the player is told when the game cannot open its window, and its off
@@ -2685,6 +2715,7 @@ int main(int argc, char **argv) {
     test_psp_iso();
     test_update_rules();
     test_no_window_rules();
+    test_data_install_rules();
     test_discord_rules();
     test_versus_rules();
     test_voice_scenes();
