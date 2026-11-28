@@ -1,0 +1,56 @@
+From 25351e43cabaf10d5118dfb70d7078bb32032d56 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:11:37 +1030
+Subject: [PATCH 132/133] Menu: a game's setting pictures kept where they were
+ decoded
+
+picture() kept the decoded pictures of GameProfile::setting_pictures in a
+vector and returned pointers into it. setting_pictures() holds the Off
+picture while it decodes the On one; the first time a pair was shown the
+vector grew in between, the Off pointer was left on freed memory, and its
+garbage went into the draw list as a texture. The present thread then read
+it in ImGui_ImplVulkan_RenderDrawData and crashed (SIGSEGV), which glibc's
+quick reuse of the freed block makes likely on Linux. Now a deque, which
+keeps its elements in place as it grows.
+
+Tested with Dissidia 012 (its Bloom row has the one pair): the Linux build
+in WSL with a window crashed at the same address as a Steam Deck report on
+scrolling the Video page down to Bloom; with the fix it shows both pictures
+and goes on. The Windows build compiles. Not run: the Deck itself, Android.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/ui/menu_look.cpp | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/host/ui/menu_look.cpp b/host/ui/menu_look.cpp
+index 599aa79..2d73eb3 100644
+--- a/host/ui/menu_look.cpp
++++ b/host/ui/menu_look.cpp
+@@ -35,6 +35,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <deque>
+ #include <iostream>
+ #include <string>
+ #include <vector>
+@@ -925,9 +926,13 @@ struct Picture {
+     int height{};
+ };
+ 
+-// A PNG of the profile's as a texture, decoded once and kept.
++// A PNG of the profile's as a texture, decoded once and kept. In a deque, so
++// a picture decoded later leaves the ones returned before where they are: a
++// caller holds the Off picture while it decodes the On one, and a vector that
++// grew meanwhile left it pointing at freed memory, whose garbage then reached
++// the present thread as a texture (a crash on Linux, where it is soon reused).
+ const Picture *picture(const EmbeddedImage &image) {
+-    static std::vector<std::pair<const unsigned char *, Picture>> decoded;
++    static std::deque<std::pair<const unsigned char *, Picture>> decoded;
+     if (image.data == nullptr || image.size == 0u) return nullptr;
+     for (const auto &[data, found] : decoded)
+         if (data == image.data) return found.texture != nullptr ? &found : nullptr;
+-- 
+2.53.0.windows.1
+

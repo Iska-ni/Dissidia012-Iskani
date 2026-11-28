@@ -56,8 +56,9 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
 - **A right-stick camera** in battle and on the world map; R3 recentres. The mouse turns it too:
   directly in the free camera and on the world map, sideways turns and forward and back move the camera further and
   closer ([notes](docs/port/right-stick-camera.md)).
-- **True analog movement** on the world map instead of the original's 8 directions, and full diagonals from a
-  modern stick ([notes](docs/port/analog-movement.md)).
+- **True analog movement** on the world map and in battle instead of the original's 8 directions, and full
+  diagonals from a modern stick. In battle it can be turned off on the menu's Controls page, **Analog movement in
+  battle** ([notes](docs/port/analog-movement.md)).
 - **Button prompts for your controller**: the game's PSP buttons shown as Xbox, PlayStation or Nintendo buttons,
   following the controller in use (menu's Controls page, **Button prompts**).
 - **L and R on the triggers**: the PSP's L and R on LT/RT (L2/R2) instead of LB/RB (L1/R1), and the prompts to

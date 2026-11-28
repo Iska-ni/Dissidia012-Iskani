@@ -85,15 +85,20 @@ void must_match(const std::string &what, const std::string &value);
 // Every item registered, in order: for a problem report.
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> must_match_items();
 
-// A player's right-stick camera settings. Each copy sends its own as the
-// battle links, and both copies turn each fighter's camera with that player's.
+// A player's right-stick camera settings, and whether their fighter walks by
+// the analog stick in battle (Controls > Analog movement in battle). Each copy
+// sends its own as the battle links, and both copies turn each fighter's
+// camera, and walk it, by that player's.
 struct Camera {
     float dead_zone = 0.18f;
     float sensitivity = 1.0f;
     bool invert_x = false;
     bool invert_y = false;
+    bool analog_walk = false;
 };
 void set_camera(const Camera &mine);
+// This copy's analog walk in battle, sent from the next link on.
+void set_analog_walk(bool mine);
 // The game's player 0 or 1's, while a battle is linked or watched.
 [[nodiscard]] Camera camera(int player);
 

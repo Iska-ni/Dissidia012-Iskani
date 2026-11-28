@@ -41,6 +41,7 @@ what it does, and for some settings a preview of what it does:
 | Trigger point | Each trigger's travel, the point where it presses, and what it presses (L2 and R2 in this game; L and R with Swap shoulders and triggers) | the pad, live |
 | Right stick | Camera: how far the stick is pushed and which way. D-pad: which directions it presses | the pad, live |
 | Right stick D-pad point | The line on each axis past which the stick presses that direction | the pad, live |
+| Analog movement in battle | No preview: on by default; your fighter walks where the left stick points. A change counts from the next battle. Online, each player's own choice moves their own fighter ([analog-movement.md](analog-movement.md) 8.10) | the setting |
 | Mouse sensitivity | How far 100 counts of mouse motion turn the camera, and the counts for a full turn | the setting |
 | Resolution | Close-ups of one place on the screen at ×1, ×2, the step below the paused one, and as paused (see below) | the paused frame |
 | Scaling filter | Close-ups of the screen with Sharp and with Smooth, at the size the game is drawn and shown now; when the two are the same (Auto draws at about the screen's size), also at Resolution ×2 | the paused frame |

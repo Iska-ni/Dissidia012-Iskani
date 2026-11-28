@@ -18,17 +18,41 @@
 // D012_TRACE_PAD_CALLS=1   the accessors in, each caller and mask logged once.
 // D012_TRACE_WALK=1        every walk input logged: stick, direction used,
 //                          result, the walker's position.
+//
+// Battle fighters walk by the stick too, with Controls > Analog movement in
+// battle (on by default; settings.ini game.analog_battle):
+// D012_SMOOTH_STICK_BATTLE=0 or 1 sets it instead, and the row shows so.
 
+#include "d012_comm_battle.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_decomp_pad.hpp"
+#include "d012_net.hpp"
+#include "d012_replay.hpp"
+
+#include "../decomp/battle_camera.h"
 
 #include "../decomp/pad_types.h"
+#include "../decomp/replay_types.h"
 
+#include "install/user_data.hpp"
+#include "snapshot.hpp"
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+#include "ui/ui.hpp"
+#include "ui/widgets.hpp"
+#endif
+
+#include <any>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <filesystem>
+#include <iostream>
 #include <map>
 #include <set>
 #include <string>
@@ -97,17 +121,26 @@ bool stick_pushed(Guest *g, gaddr in) {
     return std::fabs(x - 127.5f) > 1.0f || std::fabs(y - 127.5f) > 1.0f;
 }
 
+void trace_fighter(Guest *g, gaddr out);
+void latch_battle_analog(Guest *g);
+
 // The game's routine, and the port's stick kept beside it. The differential
 // test checks the first calls (at boot, the stick at rest) and, as a probe
 // of their own, calls with the stick pushed.
 void run_dead_zone_smooth(Guest *g, const CallState &in, GuestRegs &out) {
+    latch_battle_analog(g);
+    trace_fighter(g, a(in, 0));
     if (verifying() && stick_pushed(g, a(in, 1)))
         verify_probe("pad_apply_dead_zone (stick pushed)", F_PAD_APPLY_DEAD_ZONE, Returns::Integer64, run_dead_zone, in,
                      args_of(in));
+    // The bytes this call reads, kept with a battle's replay (d012_replay.cpp).
+    replay::dead_zone_call(g, a(in, 0), a(in, 1));
     run_dead_zone(g, in, out);
     Stick &s = sticks()[a(in, 0)];
     std::memcpy(s.game.data(), g_ptr(g, a(in, 0), 16), 16);
-    s.smooth = pad_smooth_stick(g, a(in, 1), dead_zone());
+    // A replay playing with its track: the dead zone it was recorded with.
+    const replay::Rules *played = replay::playback_rules(g);
+    s.smooth = pad_smooth_stick(g, a(in, 1), played != nullptr ? played->dead_zone : dead_zone());
 }
 
 // The port's stick for a pad, when it is the one that moves the walker:
@@ -122,10 +155,119 @@ bool battle_fighter(Guest *g, gaddr walker) {
            (g_ld32(g, battle + BATTLE_FIGHTER0) == walker || g_ld32(g, battle + BATTLE_FIGHTER1) == walker);
 }
 
-bool in_battle_too() {
-    static const bool on = flag("D012_SMOOTH_STICK_BATTLE");
-    return on;
+// ---- The analog walk in battle: the setting, and each battle's -------------
+
+constexpr const char *kAnalogBattleKey = "game.analog_battle";
+constexpr std::int32_t kFieldModeCommunication = 5;
+
+// D012_SMOOTH_STICK_BATTLE=0 or 1, or null when the player's setting decides.
+const char *analog_forced() {
+    const char *text = std::getenv("D012_SMOOTH_STICK_BATTLE");
+    return text != nullptr && *text != '\0' ? text : nullptr;
 }
+
+// Controls > Analog movement in battle, on by default; settings.ini's
+// game.analog_battle, which PortableKit's own settings leave alone.
+std::atomic<bool> &analog_setting() {
+    static std::atomic<bool> value{[] {
+        if (const char *text = analog_forced(); text != nullptr) return std::strcmp(text, "0") != 0;
+        try {
+            const std::filesystem::path dir = portablekit::install::user_data_directory();
+            if (!std::filesystem::exists(dir / portablekit::install::kSettingsFile)) return true;
+            const portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+            if (const auto found = entries.find(kAnalogBattleKey); found != entries.end()) {
+                const std::string &text = found->second;
+                return !(text == "0" || text == "off" || text == "false");
+            }
+        } catch (const std::exception &e) {
+            std::cerr << "[pad] settings.ini not read for " << kAnalogBattleKey << ": " << e.what() << "\n";
+        }
+        return true;
+    }()};
+    return value;
+}
+
+// The battle's own: the setting as it was until the battle reached its phase
+// 2 (where the replay task starts and the fighters can move), then held to
+// the battle's end. A change in the menu during a fight counts from the next,
+// and a battle's replay records the rules it was fought by (d012_replay.cpp's
+// note_rules reads it at the recording's start).
+struct BattleAnalog {
+    bool on = true;
+    bool held = false;
+};
+BattleAnalog &battle_analog_state() {
+    static BattleAnalog state{analog_setting().load()};
+    return state;
+}
+
+// Every poll: no battle, or one not yet at phase 2, follows the setting.
+void latch_battle_analog(Guest *g) {
+    BattleAnalog &b = battle_analog_state();
+    const gaddr battle = g_ld32(g, G_BATTLE);
+    const bool fighting = battle != 0u && (battle & 0x1FFFFFFFu) >= 0x08800000u &&
+                          g_ld32s(g, battle + FIELD_PHASE) >= 2;
+    if (!fighting) {
+        b.on = analog_setting().load(std::memory_order_relaxed);
+        b.held = false;
+        return;
+    }
+    if (!b.held) {
+        b.held = true;
+        if (smooth())
+            std::printf("[pad] this battle: analog movement %s (Controls > Analog movement in battle)\n",
+                        b.on ? "on" : "off");
+    }
+}
+
+bool in_battle_too() { return battle_analog_state().on; }
+
+// Whether a battle fighter, walked by `pad`, walks by the stick. A
+// Communication Mode battle on the port's link: by its own player's choice,
+// which each copy sends as the battle links (d012_net.cpp), so both copies
+// walk each fighter alike. One on the game's own exchange: never, since that
+// carries eight-way bits only and the other copy's choice is not known. Any
+// other battle: this copy's, as the battle began.
+bool battle_walks_analog(Guest *g, gaddr pad) {
+    const gaddr battle = g_ld32(g, G_BATTLE);
+    if (battle == 0u || g_ld32s(g, battle + FIELD_MODE) != kFieldModeCommunication) return in_battle_too();
+    if (!comm_battle::active(g)) return false;
+    const gaddr pads = g_ld32(g, G_PAD_MANAGER);
+    for (int player = 0; player < 2; ++player)
+        if (pad == pads + PAD_LOGICAL0 + PAD_LOGICAL_SIZE * static_cast<std::uint32_t>(player))
+            return net::battle::camera(player).analog_walk;
+    return false;
+}
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+// Controls > Battle, kept in settings.ini as PortableKit keeps its own.
+void controls_rows() {
+    namespace ui = portablekit::ui;
+    ui::section("Battle");
+    ui::RowOptions options;
+    options.description = "Your fighter walks where the left stick points, not only in eight directions. "
+                          "Online, each player's own choice moves their own fighter. Changes count from the next "
+                          "battle.";
+    if (analog_forced() != nullptr) {
+        options.disabled = true;
+        options.note = "Set by D012_SMOOTH_STICK_BATTLE";
+    } else if (!smooth()) {
+        options.disabled = true;
+        options.note = "Set by D012_NO_SMOOTH_STICK";
+    }
+    const bool on = analog_setting().load();
+    if (!ui::toggle_row("Analog movement in battle", on, options)) return;
+    analog_setting().store(!on);
+    try {
+        const std::filesystem::path dir = portablekit::install::user_data_directory();
+        portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+        entries[kAnalogBattleKey] = on ? "0" : "1";
+        portablekit::install::write_settings_file(dir, entries);
+    } catch (const std::exception &e) {
+        std::cerr << "[pad] settings.ini not written for " << kAnalogBattleKey << ": " << e.what() << "\n";
+    }
+}
+#endif
 
 bool walk_stick(Guest *g, gaddr walker, gaddr pad, PadAnalog &analog) {
     if (pad_muted(g)) return g_walk_refusal = "muted", false;
@@ -148,9 +290,22 @@ bool walk_stick(Guest *g, gaddr walker, gaddr pad, PadAnalog &analog) {
     if (std::memcmp(found->second.game.data(), g_ptr(g, pad + PAD_STICK, 16), 16) != 0)
         return g_walk_refusal = "stale stick", false;
     analog = found->second.smooth;
-    // A battle's replay keeps only the eight-way bits: a fighter steered by
-    // the stick's own angle would go elsewhere when the replay is played.
-    if (!in_battle_too() && battle_fighter(g, walker)) return g_walk_refusal = "battle", false;
+    // A replay playing with its track (d012_replay.cpp): its sticks are the
+    // battle's own bytes, and it walks by the rules it was recorded with.
+    const replay::Rules *played = replay::playback_rules(g);
+    // Battle fighters walk by the stick as the battle's analog walk says
+    // (analog-movement.md section 8): the track's rules in its replay.
+    const bool battle_analog =
+        played != nullptr ? (played->switches & replay::kAnalogWalk) != 0u : battle_walks_analog(g, pad);
+    if (!battle_analog && battle_fighter(g, walker)) return g_walk_refusal = "battle", false;
+    // Without a track, a saved replay plays its fighters' pads from eight-way
+    // bits, each stick rebuilt as 0, 127 or 254 a side (main 0x08872304),
+    // through this frame's dead-zone call, so the checks above pass. The
+    // port's stick from those bytes is a little off the game's eight ways
+    // (0.45 degrees straight, 45.2 diagonally): a replay walked by it would
+    // drift from the battle it recorded. Last, so that D012_TRACE_WALK's
+    // "replay" says the rest passed.
+    if (pad_replay_playing(g) && played == nullptr) return g_walk_refusal = "replay", false;
     g_walk_refusal = "";
     return true;
 }
@@ -166,11 +321,88 @@ std::map<gaddr, Walk> &walks() {
     return m;
 }
 
+// Both maps in save states: rollback goes back to a frame and runs it again,
+// and the camera's follow (d012_camera.cpp) may read a walker's last walk
+// before that frame's walk input has run. Without them a copy that went back
+// would read the newest frame's walk, the other copy the frame's own.
+struct PadSaved {
+    std::map<gaddr, Stick> sticks;
+    std::map<gaddr, Walk> walks;
+};
+const bool added_to_snapshots = (portablekit::snapshot::add(
+                                     "analog stick", [] { return std::any(PadSaved{sticks(), walks()}); },
+                                     [](const std::any &any) {
+                                         const PadSaved &saved = std::any_cast<const PadSaved &>(any);
+                                         sticks() = saved.sticks;
+                                         walks() = saved.walks;
+                                     }),
+                                 true);
+
 // ---- D012_TRACE_WALK -------------------------------------------------------------
+
+// The wall clock in seconds (to the millisecond, within a day), at the start of
+// each trace line: a scripted run's steps are matched to what they caused.
+double trace_time() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count() % 86400000) / 1000.0;
+}
 
 bool tracing_walk() {
     static const bool on = flag("D012_TRACE_WALK");
     return on;
+}
+
+// ---- D012_TRACE_FIGHTER ----------------------------------------------------------
+
+// The battle's first fighter (the player's), once a frame at its pad's
+// dead-zone call, when anything below changes: its current attack (the
+// record at *(fighter+0x101C), its id and its debug name at +0x64;
+// docs/research/battle-moveset.md), the logical buttons its pad holds (as of
+// the last update), its position (when it moved 0.05) and its flags +0x5B0.
+void trace_fighter(Guest *g, gaddr out) {
+    static const bool on = flag("D012_TRACE_FIGHTER");
+    if (!on) return;
+    const gaddr battle = g_ld32(g, G_BATTLE);
+    if (battle == 0u || (battle & 0x1FFFFFFFu) < 0x08800000u) return;
+    const gaddr fighter = g_ld32(g, battle + BATTLE_FIGHTER0);
+    if (fighter == 0u || (fighter & 0x1FFFFFFFu) < 0x08800000u) return;
+    const gaddr pad = g_ld32(g, fighter + 0x5A0u);
+    if (pad == 0u || (pad & 0x1FFFFFFFu) < 0x08800000u) return;
+    if (g_ld32(g, pad + LOGICALPAD_SRC) + PAD_STICK != out) return;
+    const gaddr attack = g_ld32(g, fighter + 0x101Cu);
+    unsigned id = 0u;
+    char name[17] = {};
+    if (attack != 0u && (attack & 0x1FFFFFFFu) >= 0x08800000u) {
+        id = g_ld8(g, attack) | (static_cast<unsigned>(g_ld8(g, attack + 1u)) << 8);
+        for (int i = 0; i < 16; ++i) {
+            const auto c = static_cast<char>(g_ld8(g, attack + 0x64u + static_cast<std::uint32_t>(i)));
+            name[i] = (c >= 0x20 && c < 0x7F) ? c : (c == 0 ? '\0' : '?');
+            if (c == 0) break;
+        }
+    }
+    const std::uint32_t held_lo = g_ld32(g, pad + PAD_HELD), held_hi = g_ld32(g, pad + PAD_HELD + 4u);
+    const auto rd = [g](gaddr address) {
+        float v;
+        std::memcpy(&v, g_ptr(g, address, 4), 4);
+        return v;
+    };
+    const float x = rd(fighter + 0x30u), y = rd(fighter + 0x34u), z = rd(fighter + 0x38u);
+    const std::uint32_t flags = g_ld32(g, fighter + WALKER_INPUT_FLAGS);
+    static gaddr last_attack = 1u;
+    static std::uint32_t last_lo = 1u, last_hi = 1u, last_flags = 1u;
+    static float lx = 1e9f, ly = 1e9f, lz = 1e9f;
+    const bool moved = std::fabs(x - lx) + std::fabs(y - ly) + std::fabs(z - lz) > 0.05f;
+    if (attack == last_attack && held_lo == last_lo && held_hi == last_hi && flags == last_flags && !moved) return;
+    last_attack = attack;
+    last_lo = held_lo;
+    last_hi = held_hi;
+    last_flags = flags;
+    lx = x;
+    ly = y;
+    lz = z;
+    std::printf("[fighter] t=%.3f attack=%u %s held=%08X:%08X pos=(%.2f,%.2f,%.2f) flags=%08X\n", trace_time(), id,
+                name[0] ? name : "-", held_hi, held_lo, static_cast<double>(x), static_cast<double>(y),
+                static_cast<double>(z), flags);
 }
 
 float ldf(Guest *g, gaddr address) {
@@ -180,6 +412,17 @@ float ldf(Guest *g, gaddr address) {
 }
 
 constexpr float kDegrees = 57.29577951f;
+
+// A battle replay's clock (the recorder's +0xBDAC, the player's +0xBDE4), so
+// a walk line of a battle and the same frame of its replay can be matched,
+// rollback's second runs included.
+std::uint32_t replay_clock(Guest *g, std::uint32_t field_offset) {
+    const gaddr field = g_ld32(g, G_BATTLE);
+    if (field == 0u || (field & 0x1FFFFFFFu) < 0x08800000u) return 0u;
+    const gaddr replay = g_ld32(g, field + FIELD_REPLAY);
+    if (replay == 0u || (replay & 0x1FFFFFFFu) < 0x08800000u) return 0u;
+    return g_ld32(g, replay + field_offset);
+}
 
 void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analog) {
     static std::uint64_t calls = 0;
@@ -211,7 +454,10 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
     // Every moving frame, and the first still one after.
     if (!moving && !was_moving) return;
     was_moving = moving;
-    const float sx = ldf(g, src + PAD_STICK), sy = ldf(g, src + PAD_STICK + 4u);
+    // A pad can have no source (an online battle paused): the trace reads none.
+    const bool has_src = (src & 0x1FFFFFFFu) >= 0x08800000u;
+    const float sx = has_src ? ldf(g, src + PAD_STICK) : 0.0f;
+    const float sy = has_src ? ldf(g, src + PAD_STICK + 4u) : 0.0f;
     // The camera-space direction the walk took: the port's stick, or the
     // eight-way bits the function left in the walker's flags.
     float ix = analog.x, iy = analog.y;
@@ -221,16 +467,27 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
         iy = (f0 & 0x80u) ? 1.0f : ((f0 & 0x40u) ? -1.0f : 0.0f);
     }
     const float stick_angle = std::atan2(-analog.y, analog.x) * kDegrees;
-    std::printf("[walk] %llu stick=%.1f deg %.2f game=(%.3f,%.3f|%.3f) input=%s %.1f deg -> world=(%.4f,%.4f) "
-                "heading=%.1f pos=(%.3f,%.3f,%.3f) walker=%08X battle=%08X(%08X,%08X state %u mode %u) %s\n",
-                static_cast<unsigned long long>(calls), stick_angle, analog.magnitude, sx, sy,
-                ldf(g, src + PAD_STICK + 12u), used ? "port" : "game", std::atan2(-iy, ix) * kDegrees, ox, oz,
+    // The other fighter's position: the lock-on camera aims from the walker
+    // toward it, so it turns the walk too.
+    gaddr foe = 0u;
+    if (const gaddr battle = g_ld32(g, 0x089D6A10u); battle != 0u) {
+        foe = g_ld32(g, battle + 0x38u) == walker ? g_ld32(g, battle + 0x3Cu) : g_ld32(g, battle + 0x38u);
+        if ((foe & 0x1FFFFFFFu) < 0x08800000u) foe = 0u;
+    }
+    std::printf("[walk] t=%.3f %llu stick=%.1f deg %.2f game=(%.3f,%.3f|%.3f) input=%s %.1f deg -> world=(%.4f,%.4f) "
+                "heading=%.1f pos=(%.3f,%.3f,%.3f) foe=(%.3f,%.3f,%.3f) walker=%08X "
+                "battle=%08X(%08X,%08X state %u mode %u) clock=%u/%u %s\n",
+                trace_time(), static_cast<unsigned long long>(calls), stick_angle, analog.magnitude, sx, sy,
+                has_src ? ldf(g, src + PAD_STICK + 12u) : 0.0f, used ? "port" : "game",
+                std::atan2(-iy, ix) * kDegrees, ox, oz,
                 std::atan2(-oz, ox) * kDegrees, ldf(g, walker + 0x30u), ldf(g, walker + 0x34u),
-                ldf(g, walker + 0x38u), walker, g_ld32(g, 0x089D6A10u),
+                ldf(g, walker + 0x38u), foe ? ldf(g, foe + 0x30u) : 0.0f, foe ? ldf(g, foe + 0x34u) : 0.0f,
+                foe ? ldf(g, foe + 0x38u) : 0.0f, walker, g_ld32(g, 0x089D6A10u),
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x38u) : 0u,
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x3Cu) : 0u,
                 g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x48u) : 0u,
-                g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x4Cu) : 0u, g_walk_refusal);
+                g_ld32(g, 0x089D6A10u) ? g_ld32(g, g_ld32(g, 0x089D6A10u) + 0x4Cu) : 0u,
+                replay_clock(g, REPLAY_FRAME_TOTAL), replay_clock(g, REPLAY_PLAY_FRAME), g_walk_refusal);
 }
 
 void check_walk(Guest *g, const CallState &in, GuestRegs &);
@@ -282,15 +539,28 @@ const char *field_name(std::uint32_t field) {
     }
 }
 
-// Every caller and mask once.
+// Every caller and mask once; with D012_TRACE_PAD_HITS=1 also each call
+// that answers yes, at most every half second for a caller and mask.
 void trace_test(const char *kind, std::uint32_t field, const CallState &in, std::uint32_t result) {
+    static const bool hits = flag("D012_TRACE_PAD_HITS");
+    if (hits && result != 0u) {
+        static std::map<std::tuple<std::string, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>, double>
+            last;
+        const double now = trace_time();
+        double &when = last[{kind, field, ra(in), a(in, 2), a(in, 3)}];
+        if (now - when > 0.5 || now < when) {
+            when = now;
+            std::printf("[hit] t=%.3f %s %s ra=%08X pad=%08X mask=%08X:%08X\n", now, kind, field_name(field), ra(in),
+                        a(in, 0), a(in, 3), a(in, 2));
+        }
+    }
     static std::set<std::tuple<std::string, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>> seen;
     if (!seen.insert({kind, field, ra(in), a(in, 2), a(in, 3)}).second) return;
-    std::printf("[pad] %s %s ra=%08X pad=%08X mask=%08X:%08X -> %u\n", kind, field_name(field), ra(in), a(in, 0),
-                a(in, 3), a(in, 2), result);
+    std::printf("[pad] t=%.3f %s %s ra=%08X pad=%08X mask=%08X:%08X -> %u\n", trace_time(), kind, field_name(field),
+                ra(in), a(in, 0), a(in, 3), a(in, 2), result);
 }
 
-// A caller's stick when it changes, a few thousand lines in all.
+// A caller's stick when it changes, twenty thousand lines in all.
 void trace_stick(const char *kind, Guest *g, const CallState &in) {
     static std::map<std::uint32_t, std::array<int, 4>> last;
     static int lines = 0;
@@ -301,9 +571,9 @@ void trace_stick(const char *kind, Guest *g, const CallState &in) {
     auto [it, inserted] = last.try_emplace(ra(in), q);
     if (!inserted && it->second == q) return;
     it->second = q;
-    if (++lines > 4000) return;
-    std::printf("[pad] %s stick ra=%08X pad=%08X dir=(%.3f,%.3f) len=%.3f\n", kind, ra(in), a(in, 1), v[0], v[1],
-                v[3]);
+    if (++lines > 20000) return;
+    std::printf("[pad] t=%.3f %s stick ra=%08X pad=%08X dir=(%.3f,%.3f) len=%.3f\n", trace_time(), kind, ra(in),
+                a(in, 1), v[0], v[1], v[3]);
 }
 
 template <std::uint32_t Field>
@@ -369,12 +639,21 @@ struct Install {
             for (const Override &o : kFaithful) wanted.push_back(o);
         }
         add_overrides(wanted.data(), wanted.size(), !wanted.empty());
+#if defined(PORTABLEKIT_HAS_RENDERER)
+        portablekit::ui::add_controls_rows(&controls_rows);
+#endif
     }
 } install;
 
 } // namespace
 
 bool smooth_stick_on() { return smooth(); }
+
+bool analog_in_battle() { return smooth() && in_battle_too(); }
+
+bool analog_battle_setting() { return smooth() && analog_setting().load(); }
+
+float stick_dead_zone() { return dead_zone(); }
 
 bool analog_walker(std::uint32_t walker, PadAnalog *stick) {
     const auto found = walks().find(walker);

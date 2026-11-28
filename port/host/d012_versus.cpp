@@ -1821,7 +1821,8 @@ void install(portablekit::HleRegistrar &hle) {
     hle.bind("sceCtrl", kSceCtrlReadBufferPositive, [previous](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
         read_pads(previous, rt, ctx);
         sync::after_pad_read(rt.memory(), ctx.gpr[4], battle_resident(rt.memory()), active());
-        rollback::note_pad_read(sync::reads() - 1u, battle_resident(rt.memory()) && active());
+        rollback::note_pad_read(sync::reads() - 1u,
+                                battle_resident(rt.memory()) && (active() || rollback::test_any_battle()));
     });
 }
 

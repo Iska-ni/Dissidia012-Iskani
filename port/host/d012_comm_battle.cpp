@@ -370,6 +370,8 @@ void run_handler(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         // A new battle: its own link.
         rollback() = Rollback{};
         const int player = static_cast<int>(g_ld32(g, net + kLocal));
+        // This player's analog movement in battle, as the battle starts.
+        net::battle::set_analog_walk(decomp::analog_battle_setting());
         s.linked = net::battle::open(player, tag);
         s.frame = 0u;
         camera::clear_linked_mouse();
@@ -660,6 +662,8 @@ void network_log_lines(std::vector<std::string> &lines) {
     const std::string delay = net::setting("D012_NET_DELAY", kDelayKey);
     const std::string always = net::setting("D012_NET_ALWAYS_RELAY", kAlwaysRelayKey);
     const std::string rollback = net::setting("D012_NET_ROLLBACK", "online.rollback");
+    lines.push_back(std::string("analog movement in battle (this player's): ") +
+                    (decomp::analog_battle_setting() ? "on" : "off"));
     lines.push_back("battle: UDP " + std::to_string(net::battle::port()) + ", input delay " +
                     (delay.empty() ? "auto" : delay) + ", rollback " + (rollback.empty() ? "auto" : rollback) +
                     ", always through the server " + (always.empty() ? "0" : always));
@@ -783,7 +787,16 @@ void install(portablekit::HleRegistrar &hle) {
     if (!mod.empty()) std::cout << "[comm battle] battles only with copies playing this mod's disc" << std::endl;
     net::battle::must_match("the right-stick camera (D012_NO_RIGHT_STICK_CAMERA)", camera::enabled() ? "on" : "off");
     net::battle::must_match("the smooth stick (D012_NO_SMOOTH_STICK)", decomp::smooth_stick_on() ? "on" : "off");
-    net::battle::must_match("analog walking in battle (D012_SMOOTH_STICK_BATTLE)", env("D012_SMOOTH_STICK_BATTLE"));
+    // Analog movement in battle is each player's own (Controls): each copy
+    // sends its choice as a battle links and both walk each fighter by its
+    // player's (d012_net.cpp, d012_decomp_pad.cpp), so it need not match.
+    // The dead zone it starts past decides on which frame a half-pushed
+    // fighter starts to walk, so both copies need the same one, whichever
+    // player walks by the stick. Its exact value: two that print alike to a
+    // few places still differ.
+    char dead_zone[32];
+    std::snprintf(dead_zone, sizeof dead_zone, "%.9g", static_cast<double>(decomp::stick_dead_zone()));
+    net::battle::must_match("the stick's dead zone for analog walking (D012_STICK_DEAD_ZONE)", dead_zone);
     net::battle::must_match("the camera follow (D012_CAMERA_FOLLOW_DEADZONE)", env("D012_CAMERA_FOLLOW_DEADZONE"));
 #if defined(PORTABLEKIT_HAS_RENDERER)
     portablekit::ui::add_network_rows(&network_rows);

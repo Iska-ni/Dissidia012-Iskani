@@ -104,6 +104,8 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_harness.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_bgm.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_pad.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_track.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bgm_playlist.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bloom.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_camera.cpp"
@@ -404,6 +406,14 @@ add_library(d012_decomp STATIC "${CMAKE_CURRENT_SOURCE_DIR}/decomp/bgm_table.c"
                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/battle_camera.c"
                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad.c"
                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad_walk.c")
+# The walk and the camera run in battle, where online play and rollback compare
+# both copies bit for bit: no fused multiply-adds there either, as above.
+if(NOT MSVC)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad.c"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/pad_walk.c"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/decomp/battle_camera.c"
+                                PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 target_link_libraries(D012Native PRIVATE d012_decomp)
 if(WIN32)
     target_link_libraries(D012Native PRIVATE ws2_32)  # online play (host/d012_net.cpp)
@@ -523,6 +533,8 @@ target_sources(d012_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_battle_
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_where.cpp"
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_dlc_packs_plan.cpp"
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_manikin_rules.cpp"
+                                  # The replay track's format and checks (they need no guest).
+                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_track.cpp"
                                   # The cheat engine, to run the battle cheats' codes.
                                   "${D012_PORTABLEKIT_DIR}/host/cheats/cwcheat.cpp")
 # The builder of Bartz's original moves: its tests need no game files.

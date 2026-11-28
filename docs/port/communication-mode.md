@@ -520,11 +520,14 @@ said so.
   - mods that change the game: `disc` and the identity of a mod's disc ([disc mods](disc-mods.md#online)), empty
     for the game's own disc, as copies before disc mods send. The mods folder holds music only, which may differ;
   - the test switches that change how a fighter or a camera moves (`D012_NO_RIGHT_STICK_CAMERA`,
-    `D012_NO_SMOOTH_STICK`, `D012_SMOOTH_STICK_BATTLE`, `D012_CAMERA_FOLLOW_DEADZONE`).
+    `D012_NO_SMOOTH_STICK`, `D012_STICK_DEAD_ZONE`, `D012_CAMERA_FOLLOW_DEADZONE`). `D012_SMOOTH_STICK_BATTLE` was
+    one until the analog walk in battle became each player's own (`analog-movement.md` 8.10).
   Saves and official DLC may differ. The split-screen field of view does not count: it scales only the split view.
 - **Each player's own camera settings.** HELLO and WELCOME carry the sender's right-stick camera settings (dead zone,
   sensitivity, inverted axes); both copies turn each fighter's camera with that player's. Before, both used the
-  defaults.
+  defaults. The same flags byte carries the sender's Analog movement in battle (bit 4), and both copies walk each
+  fighter by its player's (`analog-movement.md` 8.10). A copy from before ignores the bit, so it refuses such a
+  battle by its must-match list anyway (the list changed).
 - **The waiting screen** (PortableKit patch 0073, `ui::wait_over_game`). A wait for the other copy longer than half a
   second, as the battle links or in it, becomes a band over the last frame: "Waiting for the other player... N s",
   and a hint to hold back (B, or Esc) to leave, with a bar that fills over a second. The game stands still behind it
@@ -1077,3 +1080,37 @@ the Cheats page showed "Cheats are paused while you play online. They come back 
 
 **Not verified.** Two machines, another character's DLC costume, fan costumes, Group Battle and Communications with
 cheats on, the Steam Deck and Android.
+
+## 21. The network library's events, given once the game waits (27 November 2026)
+
+Two freezes, found while testing the analog walk online with the Steam Deck (`analog-movement.md` 8.10):
+
+- **A white screen after "The match was canceled."** The server and the other player gone while on the 1-on-1
+  setup screen: the game says so, and after OK calls `sceNetAdhocctlDisconnect` and waits for its disconnect event.
+  The port gave none to a copy no longer in a group, and the game waited for good (the owner on the Deck had to close
+  it).
+- **"Preparing for online battle..." for good**, on one copy or both, in 2 of 4 challenges between two copies on
+  this PC: after leaving the lobby the host creates the battle's group and the other copy scans for it; the
+  connect or scan event came, and the game made no further network call.
+
+**The cause (V from traces, `D012_TRACE_ADHOC=1`).** On a PSP the adhocctl handlers run on the library's own
+thread, so the game's thread meets their events only once it waits. PortableKit ran them at the return of the
+game's own call (Disconnect, or the `sceNetAdhocctlGetPeerInfo` the game polls) or at a vblank in the middle of its
+code: before the game had marked what it waited for. Every stuck run had such an event; every run that went through
+had its events given while the game's threads waited. The game's handler is main `0x089033A4` (event 3 sets the
+scan flag at `+4`; every event but an error calls the callback at `+0x18C`).
+
+**The fix (PortableKit patch 0131).** The events are queued and given at a vblank when no thread of the game runs,
+or once the oldest has waited 250 ms. Disconnect gives its event even out of a group, as a PSP does.
+
+**Seen (V), two copies on this PC through `dissidia012-server --loopback`** (scripts in
+`build/port/replay-step8/online`: `start4.ps1`, `to_lobby.py`, `challenge.py`, `rounds.py`):
+- 10 of 10 challenges reached Player Select; all 99 events given with the game's threads waiting, the longest held
+  150 ms, none needing the 250 ms.
+- The server and the other copy stopped on the setup screen: "The match was canceled.", OK, "Connecting to
+  lobby...", then the game's own "An error has occurred. (0x80410B0E)" after about 15 s, and OK to the Online Lobby
+  list.
+- A battle still links and stays in step.
+
+**Not seen:** the Linux and Android builds, the Steam Deck, two machines; whether 0.8.2 freezes the same way (the
+code was the same, so most likely).

@@ -1,0 +1,180 @@
+From c9d5fdeeee8f08ec910978fa3e96fde8091f3abc Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 10:56:50 +1030
+Subject: [PATCH 131/133] Ad hoc: the adhocctl handlers' events once the game
+ waits
+
+On a PSP the adhocctl handlers run on the library's own thread, so a
+game's thread meets their events only once it waits. PortableKit ran them
+at the return of the game's own call (sceNetAdhocctlDisconnect, or the
+GetPeerInfo/GetPeerList a game polls) or at a vblank in the middle of the
+game's code. A game that calls Disconnect, Create or Scan and only then
+marks what it waits for missed the event and waited for good.
+
+Now the events are queued and given at a vblank when no thread of the
+game runs (every thread waits), or once the oldest has waited 250 ms, for
+a game whose threads never all wait. sceNetAdhocctlDisconnect gives its
+disconnect event whether or not the game was still in a group, as a PSP
+does; sceNetAdhocctlTerm drops events nobody is left to get.
+
+Tested with Dissidia 012 on Windows (clang), two copies through a
+loopback server:
+- the server and the other copy stopped on its 1-on-1 setup screen:
+  "The match was canceled.", then the game's own reconnect, its own error
+  message and back to the lobby list (before: a white screen for good);
+- 10 of 10 challenges reached the battle (before: 2 of 4 stood on
+  "Preparing for online battle"); all 99 events given with the game's
+  threads waiting, the longest held 150 ms, none needing the 250 ms;
+- a battle still links and stays in step.
+Not tested: another game, Linux, Android, two machines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/hle/hle_adhoc.cpp | 76 ++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 66 insertions(+), 10 deletions(-)
+
+diff --git a/host/hle/hle_adhoc.cpp b/host/hle/hle_adhoc.cpp
+index dd51074..b852a0b 100644
+--- a/host/hle/hle_adhoc.cpp
++++ b/host/hle/hle_adhoc.cpp
+@@ -33,6 +33,7 @@
+ #include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
++#include <deque>
+ #include <iostream>
+ #include <map>
+ #include <memory>
+@@ -246,6 +247,13 @@ struct State {
+     std::uint32_t next_matching{1u};
+     NetconfState netconf;
+     bool hooked{};
++    // The adhocctl handlers' events not yet given to the game (deliver_handler_events).
++    struct HandlerEvent {
++        std::uint32_t event{};
++        std::uint32_t error{};
++        std::uint64_t queued_us{};
++    };
++    std::deque<HandlerEvent> handler_events;
+ };
+ 
+ State &state() {
+@@ -276,6 +284,40 @@ void notify_handlers(std::uint32_t event, std::uint32_t error) {
+     }
+ }
+ 
++// An event for the adhocctl handlers, given to the game later by
++// deliver_handler_events(). On a PSP the handlers run on the adhocctl
++// library's own thread, so a game's thread meets them only once it waits:
++// a game calls sceNetAdhocctlDisconnect, Create or Scan, then marks what it
++// waits for, then waits. Run at the return of the game's own call (or at any
++// point in its code), the event came before the mark and the game waited for
++// good: Dissidia 012 on a white screen after its "match canceled" message,
++// and both copies on "Preparing for online battle".
++constexpr std::uint64_t kHandlerEventLatestUs = 250'000u;
++
++void queue_handler_event(std::uint32_t event, std::uint32_t error) {
++    state().handler_events.push_back({event, error, kernel().now_us()});
++}
++
++// The queued events, once no thread of the game is running (the scheduler is
++// idle: every thread waits), or once the oldest has waited
++// kHandlerEventLatestUs, for a game whose threads never all wait.
++void deliver_handler_events() {
++    auto &events = state().handler_events;
++    if (events.empty()) return;
++    const bool idle = kernel().current_thread() == nullptr;
++    const std::uint64_t now = kernel().now_us();
++    if (!idle && now - events.front().queued_us < kHandlerEventLatestUs) return;
++    if (trace_adhoc())
++        trace_line(std::to_string(events.size()) + " handler event(s) given " +
++                   (idle ? "with the game's threads waiting" : "late, the game's threads still running") + ", " +
++                   std::to_string((now - events.front().queued_us) / 1000u) + " ms after the first");
++    while (!events.empty()) {
++        const State::HandlerEvent e = events.front();
++        events.pop_front();
++        notify_handlers(e.event, e.error);
++    }
++}
++
+ void finish_netconf(std::uint32_t result) {
+     NetconfState &netconf = state().netconf;
+     if (!netconf.joining) return;
+@@ -284,32 +326,40 @@ void finish_netconf(std::uint32_t result) {
+     trace_line("netconf finished, result " + psprecomp::hex32(result));
+ }
+ 
+-// Moves the client's events to the game: handler calls and the dialog.
+-void pump_events() {
++// Moves the client's events to the game: the dialog's result at once, the
++// handlers' events into the queue that deliver_handler_events() empties.
++void take_client_events() {
+     for (const adhoc::CtlEvent event : Client::get().take_events()) {
+         switch (event) {
+         case adhoc::CtlEvent::Connected:
+-            notify_handlers(kEventConnect, 0u);
++            queue_handler_event(kEventConnect, 0u);
+             finish_netconf(0u);
+             break;
+         case adhoc::CtlEvent::Disconnected:
+-            notify_handlers(kEventDisconnect, 0u);
++            queue_handler_event(kEventDisconnect, 0u);
+             break;
+         case adhoc::CtlEvent::ScanComplete:
+-            notify_handlers(kEventScan, 0u);
++            queue_handler_event(kEventScan, 0u);
+             break;
+         case adhoc::CtlEvent::Error:
+             if (state().netconf.joining) {
+                 finish_netconf(err::kCtlTimeout);
+-                notify_handlers(kEventError, err::kCtlTimeout);
++                queue_handler_event(kEventError, err::kCtlTimeout);
+             } else {
+-                notify_handlers(kEventError, err::kCtlBeaconLost);
++                queue_handler_event(kEventError, err::kCtlBeaconLost);
+             }
+             break;
+         }
+     }
+ }
+ 
++// Once a frame (a vblank hook), and from the calls a game polls: the client's
++// events taken, and the handlers' given when the time is right.
++void pump_events() {
++    take_client_events();
++    deliver_handler_events();
++}
++
+ // Calls a matching object's handler: (id, event, mac*, data length, data*).
+ // The MAC and the data live in a block of guest memory freed when the handler
+ // returns.
+@@ -430,6 +480,7 @@ void register_adhocctl(HleRegistrar &hle) {
+         if (s.ctl_initialized) Client::get().stop();
+         s.ctl_initialized = false;
+         s.handlers.clear();
++        s.handler_events.clear();  // nobody is left to give them to
+         done(ctx, "sceNetAdhocctlTerm", 0, 0u);
+     });
+     hle.add("sceNetAdhocctl", "sceNetAdhocctlAddHandler", [](Runtime &, AllegrexContext &ctx) {
+@@ -477,10 +528,15 @@ void register_adhocctl(HleRegistrar &hle) {
+     });
+     hle.add("sceNetAdhocctl", "sceNetAdhocctlDisconnect", [](Runtime &, AllegrexContext &ctx) {
+         if (!state().ctl_initialized) return done(ctx, "sceNetAdhocctlDisconnect", 0, err::kCtlNotInitialized);
+-        const bool was_connected = Client::get().in_group();
+         Client::get().leave();
+-        pump_events();
+-        if (was_connected) notify_handlers(kEventDisconnect, 0u);
++        take_client_events();
++        // The disconnect event comes whether or not the game was still in a
++        // group: on a PSP the call finishes through the event either way. A
++        // game that lost its group (the server or the other player gone)
++        // calls this to clean up and then waits for the event; without it,
++        // such a game waits for good. Given once the game waits, as all of
++        // them (queue_handler_event).
++        queue_handler_event(kEventDisconnect, 0u);
+         done(ctx, "sceNetAdhocctlDisconnect", 0, 0u);
+     });
+     // Joining a group directly, without the netconf dialog: Create names a
+-- 
+2.53.0.windows.1
+

@@ -20,6 +20,7 @@
 #include "d012_hle.hpp"
 #include "d012_no_window.hpp"
 #include "d012_online.hpp"
+#include "d012_replay.hpp"
 #include "d012_source_hash.hpp"
 #include "d012_version.hpp"
 
@@ -315,6 +316,10 @@ const GameProfile &game() {
 
         .save_game_name = "ULUS10566",
         .save_folders = kSaveFolders,
+        // A replay whose battle needs the port's input is saved as
+        // PCREPLAY.BIN, and loads and plays with it (d012_replay.cpp; not
+        // with D012_REPLAY_TRACK=0).
+        .save_files = {d012::replay::before_save, d012::replay::file_to_load, d012::replay::after_load},
 
         // Both releases announce the North American code, so a European copy
         // and a North American one can find each other.

@@ -1,0 +1,75 @@
+From 19df5abd84e232351e882e4b7b5ca2dc1779d6fb Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 19:21:09 +1030
+Subject: [PATCH 130/133] Menu: a game's rows on the Controls page
+
+ui::add_controls_rows, like add_menu_rows, add_network_rows and
+add_system_rows: a port's own settings about how its game is played, drawn
+on the Controls page after the gamepad's rows (tilt included) and before the
+player's name.
+
+Tested with Dissidia 012 on Windows (clang): its "Analog movement in battle"
+row shows there, toggles, and keeps its value in settings.ini. Not built:
+another game, the framework's own targets (host_check does not compile the
+interface).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/ui/menu.cpp | 12 ++++++++++++
+ host/ui/ui.hpp   |  3 +++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index 156819f..9ce4019 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -108,6 +108,12 @@ std::vector<void (*)()> &port_network_rows() {
+     return list;
+ }
+ 
++// And on the Controls page (add_controls_rows).
++std::vector<void (*)()> &port_controls_rows() {
++    static std::vector<void (*)()> list;
++    return list;
++}
++
+ // Lines of the port's own at the head of a saved network log
+ // (add_network_log_lines).
+ std::vector<void (*)(std::vector<std::string> &)> &port_network_log_lines() {
+@@ -1073,6 +1079,8 @@ void Menu::controls() {
+ 
+     tilt_controls();
+ 
++    for (void (*rows)() : port_controls_rows()) rows();
++
+     section(game().player_name_label);
+     {
+         const bool keyboard = s.name_entry == settings::NameEntry::Keyboard;
+@@ -2834,6 +2842,10 @@ void add_network_rows(void (*rows)()) {
+     if (rows != nullptr) port_network_rows().push_back(rows);
+ }
+ 
++void add_controls_rows(void (*rows)()) {
++    if (rows != nullptr) port_controls_rows().push_back(rows);
++}
++
+ void add_network_log_lines(void (*lines)(std::vector<std::string> &)) {
+     if (lines != nullptr) port_network_log_lines().push_back(lines);
+ }
+diff --git a/host/ui/ui.hpp b/host/ui/ui.hpp
+index 3932ace..f8c1aa7 100644
+--- a/host/ui/ui.hpp
++++ b/host/ui/ui.hpp
+@@ -60,6 +60,9 @@ void request_menu_close();
+ void add_menu_rows(void (*rows)());
+ // The same on the Network page, after Ad hoc play's rows and before Status.
+ void add_network_rows(void (*rows)());
++// And on the Controls page, after the gamepad's rows and before the player's
++// name: settings of the port's own about how the game is played.
++void add_controls_rows(void (*rows)());
+ // Lines of the port's own near the head of a saved network log (the Network
+ // page's Save network log), after the build and the game: what a problem
+ // report needs that only the port knows, such as its own settings for
+-- 
+2.53.0.windows.1
+

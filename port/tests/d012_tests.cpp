@@ -23,6 +23,7 @@
 #include "d012_online_rules.hpp"
 #include "d012_original_moves.hpp"
 #include "d012_package_index.hpp"
+#include "d012_replay_track.hpp"
 #include "d012_skill_pages_rules.hpp"
 #include "d012_summon_slot_rules.hpp"
 #include "d012_update_rules.hpp"
@@ -2916,11 +2917,208 @@ void test_manikin_look() {
     expect_text(portrait("obj/P_GST130_ZAKO.gmo"), "(none)", "and the manikin's model");
 }
 
+// The replay track's format and checks (d012_replay_track.cpp;
+// docs/port/replay-input-track.md 3.3, 3.4, 4.3), on a made-up replay.
+namespace replay_test {
+
+void put32(std::vector<std::uint8_t> &b, std::size_t at, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) b[at + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(v >> (8 * i));
+}
+
+// A REPLAY.BIN's plaintext: fighter 0 still for 10 frames, right for 20, up
+// for 5; fighter 1 still for 35.
+std::vector<std::uint8_t> native() {
+    std::vector<std::uint8_t> b(d012::replay::kNativeSize, 0u);
+    put32(b, 0x0u, 1u);
+    put32(b, 0x4u, 0xBEA0u);
+    put32(b, 0xE8u, d012::replay::kNativeMagic);
+    for (std::size_t i = 0xECu; i < 0x23D0u; ++i) b[i] = static_cast<std::uint8_t>(i * 7u);
+    const auto record = [&](int fighter, int index, std::uint32_t mask, std::uint32_t run) {
+        const std::size_t at = 0x23D0u + static_cast<std::size_t>(fighter) * 0x3F48u + static_cast<std::size_t>(index) * 3u;
+        const std::uint32_t code = mask << 8 | run;
+        b[at] = static_cast<std::uint8_t>(code >> 16);
+        b[at + 1] = static_cast<std::uint8_t>(code >> 8);
+        b[at + 2] = static_cast<std::uint8_t>(code);
+    };
+    record(0, 0, 0x0000u, 10u);
+    record(0, 1, 0x0080u, 20u);  // bit 7: the stick's right
+    record(0, 2, 0x0010u, 5u);   // bit 4: its up
+    record(1, 0, 0x0000u, 35u);
+    put32(b, 0xA260u, 3u);
+    put32(b, 0xA264u, 1u);
+    put32(b, 0xBE94u, 35u);
+    return b;
+}
+
+d012::replay::Track track() {
+    d012::replay::Track t;
+    t.frames = 35u;
+    t.key = 0x0123456789ABCDEFull;
+    t.rules.switches = d012::replay::kStickCamera;
+    for (std::uint32_t f = 0; f < 35u; ++f) {
+        const std::uint8_t x = f >= 10u && f < 30u ? 255u : 128u;
+        const std::uint8_t y = f >= 30u ? 0u : 128u;
+        t.sticks[0].push_back({1u, x, y});
+        t.sticks[1].push_back({});  // a pad with no stick
+        t.cameras[0].push_back({1u, 0.0f, 0.0f, 0.0f, 0.0f});
+    }
+    return t;
+}
+
+void same_track(const d012::replay::Track &got, const d012::replay::Track &want, const std::string &what) {
+    expect(got.rules == want.rules && got.rules_version == want.rules_version && got.key == want.key &&
+               got.frames == want.frames && got.identity == want.identity,
+           what + ": the header");
+    for (std::size_t i = 0; i < 2u; ++i) {
+        expect(got.sticks[i] == want.sticks[i], what + ": stick stream " + std::to_string(i));
+        // A stream shorter than the frames comes back padded.
+        std::vector<d012::replay::CameraSlot> cameras = want.cameras[i];
+        cameras.resize(want.frames);
+        expect(got.cameras[i] == cameras, what + ": camera stream " + std::to_string(i));
+    }
+}
+
+// The bytes with frames rewritten and the CRC made right again.
+std::vector<std::uint8_t> with_frames(std::vector<std::uint8_t> bytes, std::uint32_t frames) {
+    put32(bytes, 4u + 2u + 2u + 16u + 8u, frames);
+    const std::span<const std::uint8_t> body(bytes.data(), bytes.size() - 4u);
+    put32(bytes, bytes.size() - 4u, d012::replay::crc32(body));
+    return bytes;
+}
+
+} // namespace replay_test
+
+void test_replay_track() {
+    using namespace d012::replay;
+    const std::vector<std::uint8_t> nat = replay_test::native();
+    const Track t = replay_test::track();
+    expect(is_native(nat) && native_frames(nat) == 35u, "replay track: the made-up replay is a REPLAY.BIN");
+
+    // The game's direction bits from a stick, as main 0x08872138 sets them.
+    expect(stick_directions(0u, 127u, 100.0f) == 4u && stick_directions(254u, 127u, 100.0f) == 8u &&
+               stick_directions(127u, 0u, 100.0f) == 1u && stick_directions(127u, 254u, 100.0f) == 2u,
+           "replay track: a replay's rebuilt sticks give its bits");
+    expect(stick_directions(27u, 228u, 100.0f) == 6u && stick_directions(28u, 227u, 100.0f) == 0u &&
+               stick_directions(128u, 128u, 100.0f) == 0u,
+           "replay track: the bits start 100 from 127.5");
+
+    // Round trip, the bits check and what needs a track.
+    const std::vector<std::uint8_t> bytes = encode(t);
+    const DecodeResult back = decode(bytes);
+    expect(back.status == Decoded::Ok, "replay track: decodes (" + back.reason + ")");
+    replay_test::same_track(back.track, t, "replay track: round trip");
+    std::string why;
+    expect(bits_match(back.track, nat, why), "replay track: its sticks give the replay's bits (" + why + ")");
+    expect(!needed(t, why), "replay track: a still camera and the analog walk off need no track (" + why + ")");
+    Track analog = t;
+    analog.rules.switches |= kAnalogWalk;
+    expect(needed(analog, why), "replay track: a stick past the dead zone with the analog walk on needs it");
+    Track turned = t;
+    turned.cameras[0][20].turn = 0.5f;
+    expect(needed(turned, why) && why.find("frame 20") != std::string::npos,
+           "replay track: a camera turned by the stick needs it");
+
+    // A frame whose stick does not give its bits.
+    Track off = t;
+    off.sticks[0][12] = {1u, 128u, 128u};
+    expect(!bits_match(off, nat, why) && why.find("frame 12") != std::string::npos,
+           "replay track: a frame whose bits differ is found (" + why + ")");
+    Track longer = t;
+    longer.frames = 36u;
+    expect(!bits_match(longer, nat, why), "replay track: another frame count does not match");
+
+    // Broken, cut short, newer.
+    std::vector<std::uint8_t> flipped = bytes;
+    flipped[20] ^= 0x40u;
+    expect(decode(flipped).status == Decoded::Broken, "replay track: a changed byte breaks the CRC");
+    const std::vector<std::uint8_t> cut(bytes.begin(), bytes.end() - 10);
+    expect(decode(cut).status == Decoded::Broken, "replay track: a track cut short is broken");
+    std::vector<std::uint8_t> newer = bytes;
+    newer[4] = static_cast<std::uint8_t>(kFormatVersion + 1u);
+    expect(decode(newer).status == Decoded::Newer, "replay track: a newer format is refused as newer");
+    std::vector<std::uint8_t> newer_rules = bytes;
+    newer_rules[6] = static_cast<std::uint8_t>(kRulesVersion + 1u);
+    expect(decode(newer_rules).status == Decoded::Newer, "replay track: newer rules are refused as newer");
+    const DecodeResult uneven = decode(replay_test::with_frames(bytes, 36u));
+    expect(uneven.status == Decoded::Broken && uneven.reason.find("do not add up") != std::string::npos,
+           "replay track: runs that do not add up to the frames are broken (" + uneven.reason + ")");
+    expect(decode(std::span<const std::uint8_t>(nat.data(), 0)).status == Decoded::Broken,
+           "replay track: no track is broken");
+
+    // No frames at all.
+    Track empty;
+    const DecodeResult none = decode(encode(empty));
+    expect(none.status == Decoded::Ok && none.track.frames == 0u, "replay track: a track of no frames round trips");
+
+    // The key: what Camera Edit and Save data change is left out.
+    const auto key = native_key(nat);
+    expect(key.has_value(), "replay track: the replay has a key");
+    std::vector<std::uint8_t> edited = nat;
+    edited[0xA268u] = 0x55u;              // a camera entry
+    replay_test::put32(edited, 0xBE88u, 1u);  // Camera Edit's count
+    edited[0xBE98u] = 1u;                 // the flag byte
+    edited[0x23D0u + 3u * 3u] = 0x77u;    // fighter 0's unused fourth record
+    expect(native_key(edited) == key, "replay track: a camera edit keeps the key");
+    std::vector<std::uint8_t> other = nat;
+    other[0x23D0u + 2u] = 11u;  // fighter 0's first run, one longer
+    expect(native_key(other) != key, "replay track: another battle's records change the key");
+    std::vector<std::uint8_t> side = nat;
+    replay_test::put32(side, 0xBE9Cu, 1u);
+    expect(native_key(side) != key, "replay track: the player's side is in the key");
+    std::vector<std::uint8_t> short_runs = nat;
+    replay_test::put32(short_runs, 0xBE94u, 36u);
+    expect(!native_directions(short_runs, 0).has_value(), "replay track: records short of the frames are refused");
+}
+
+// d012_tests --replay-track <plaintext>: checks a PCREPLAY.BIN's plaintext
+// (decrypted with portablekit_savedata_tests --check): the game's part, the
+// track, its key and the bits check.
+int check_replay_track(const char *path) {
+    using namespace d012::replay;
+    std::ifstream in(path, std::ios::binary);
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.size() < kNativeSize) {
+        std::cout << path << ": " << bytes.size() << " bytes, shorter than a replay\n";
+        return 1;
+    }
+    const std::span<const std::uint8_t> native(bytes.data(), kNativeSize);
+    const auto frames = native_frames(native);
+    const auto key = native_key(native);
+    std::printf("the game's part: %s, %u frames, CRC-32 %08X, key %016llX\n", is_native(native) ? "a replay" : "NOT a replay",
+                frames ? *frames : 0u, crc32(native), static_cast<unsigned long long>(key ? *key : 0u));
+    const DecodeResult track = decode(std::span<const std::uint8_t>(bytes).subspan(kNativeSize));
+    if (track.status != Decoded::Ok) {
+        std::cout << "the track: " << (track.status == Decoded::Newer ? "newer: " : "broken: ") << track.reason << "\n";
+        return 1;
+    }
+    const Track &t = track.track;
+    std::printf("the track: %zu bytes, %u frames, key %016llX (%s), rules %u, dead zone %.3f, follow %.1f, game %.1f\n",
+                bytes.size() - kNativeSize, t.frames, static_cast<unsigned long long>(t.key),
+                key && *key == t.key ? "matches" : "DIFFERS", t.rules.switches, static_cast<double>(t.rules.dead_zone),
+                static_cast<double>(t.rules.follow_degrees), static_cast<double>(t.rules.game_dead_zone));
+    for (std::size_t i = 0; i < 2u; ++i) {
+        std::size_t sticks = 0, cameras = 0, turned = 0;
+        for (const StickSlot &s : t.sticks[i]) sticks += s.present;
+        for (const CameraSlot &c : t.cameras[i]) {
+            cameras += c.present;
+            turned += c.present && (c.turn != 0.0f || c.closer != 0.0f || c.yaw != 0.0f || c.look_closer != 0.0f);
+        }
+        std::printf("  fighter %zu: stick present %zu; camera present %zu, with input %zu\n", i, sticks, cameras, turned);
+    }
+    std::string why;
+    const bool bits = bits_match(t, native, why);
+    std::cout << "the bits check: " << (bits ? "passes" : "FAILS: " + why) << "\n";
+    const bool need = needed(t, why);
+    std::cout << "needed: " << (need ? "yes, " : "no, ") << why << "\n";
+    return bits && key && *key == t.key ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--print-cases") {
         test_shared_cases(true);
         return 0;
     }
+    if (argc == 3 && std::string(argv[1]) == "--replay-track") return check_replay_track(argv[2]);
     test_writer();
     test_model();
     test_manifest();
@@ -2953,6 +3151,7 @@ int main(int argc, char **argv) {
     test_original_moves();
     test_original_moves_looks();
     test_manikin_look();
+    test_replay_track();
     if (g_failures == 0) std::cout << "all passed\n";
     return g_failures == 0 ? 0 : 1;
 }
