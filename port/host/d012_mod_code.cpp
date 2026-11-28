@@ -68,7 +68,8 @@ void prepare(portablekit::install::InstallerUi *ui) {
         ui, "Compiling " + name + "'s code",
         [&code_dir](portablekit::install::InstallerUi *, const compile_screens::Hooks &hooks) {
             return compile_game::run_mod_code(code_dir, false, hooks.listener, hooks.stop);
-        });
+        },
+        "Compiling the mod's code");
     switch (result.outcome) {
     case compile_screens::Outcome::Done: std::cout << "[mod code] compiled" << std::endl; break;
     case compile_screens::Outcome::Cancelled:

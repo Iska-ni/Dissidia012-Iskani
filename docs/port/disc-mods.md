@@ -145,7 +145,14 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
     parts, 20 at a time) and the same battle took 3.00 ms (2.7 ms on the release disc), every changed unit on a
     compiled variant, the interpreter running 3.6 million instructions in the whole session against 1.65 billion.
     The release disc starts as before (no comparison, no compile); `d012_tests` and PortableKit's framework tests
-    pass. Not run: Linux, the Steam Deck, Android, online with one copy compiled and the other not.
+    pass.
+    V (28 November, Linux: the installer build made in the Steam Runtime sniper SDK from WSL, the game's code by
+    `--compile-game` (2 min 38 s), Emendatus prepared from its `.xdelta` in WSL, same identity as on Windows; a
+    window through WSLg with Vulkan on llvmpipe, so the times are noisy): a start with no window learned 51 patches
+    at the title; the next start compiled them on the compile screens (29 s) and loaded `variants.so`, and the same
+    Quick Battle learned 22 more (4.1 ms a frame); the start after compiled those (26 s, the 51 from the cache) and
+    the battle ran every changed unit on a variant, none interpreted, at 3.4 ms. Not run: the Steam Deck, Android,
+    online with one copy compiled and the other not.
 
 Port side (`port/host/d012_disc_mod.cpp`): the System page's rows, `settings.ini`'s `disc_mod.image` and
 `disc_mod.enabled`, and the profile's `patched_disc`. Also changed: `PACKAGE.BIN` is served up to its size on the
