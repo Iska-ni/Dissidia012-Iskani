@@ -147,6 +147,7 @@ The profile's own switches:
 | `D012_MODS_DIR=dir` | Read mods from `dir` instead of `<data dir>/mods` |
 | `D012_NO_DLC_PACKS=1` | Read no DLC packs ([dlc-packs.md](../docs/port/dlc-packs.md)) |
 | `D012_DLC_PACKS_DIR=dir` | Read DLC packs from `dir` instead of `<data dir>/dlc` |
+| `D012_NO_MOD_CODE_COMPILE=1` | A disc mod's learned code is not compiled at start; it runs interpreted ([disc-mods.md](../docs/port/disc-mods.md), 11) |
 | `D012_NO_MOD_AERITH=1` | With a disc mod, Aerith as an assist needs her DLC key, as on the release disc ([disc-mods.md](../docs/port/disc-mods.md)) |
 | `D012_TEST_BGM_OVERRIDE=<track id>` | Test only: the next BGM file the game opens plays that mod track instead (`example-tones:intro-loop`, or its number in hex) |
 | `D012_TEST_MODS_DECODE=1` | Test only: decode every mod track at start-up and log its length, level and pitch |
@@ -340,6 +341,7 @@ fresh clone of `33800c4`, apply them with `git checkout -b dissidia 33800c4` and
 | 0124 | The menu: a pause screen (Resume, Settings, Controls, Cheats, Resolution and Frame rate in place, Quit game) and a settings screen with the pages behind tabs and a side panel of the focused row's name, description and preview (`ui/menu_look.cpp`); the menu's text about 21 px (`Layer::menu_font_size`, `Layer::MenuScale`); `GameProfile::theme` (`InterfaceTheme`: colours, faces, title) for every screen of the port's own; what the menu says the game does with the right stick, the mouse and the triggers, and which text the font changes, from the profile; `RowOptions::key`; `VulkanRenderer::read_frame`; `<prefix>_CLASSIC_MENU`, `<prefix>_MENU_TEXT_SIZE` | The panel was sized from its text at 3.4 % of the window's height, so a large display showed the same eight rows larger, and some of its text was Monster Hunter's ([menu.md](../docs/port/menu.md)) |
 | 0125 | The menu's previews read the controller in the player's hands (`Layer::menu_gamepad`) and say when the game does not read it; Resolution compares x1, x2 and the paused step on the paused game away from its 2D interface (`VulkanRenderer::interface_rects`); Sharp text shows a line of the game's own text both ways (`fonts::text_sample`); `GameProfile::setting_pictures` and `GameProfile::pause_credit`; the page cards stay at the side panel's bottom; `<prefix>_TRACE_MENU` | A DualSense chosen for player 2 drove the menu while its stick preview said to connect a pad; Resolution, Sharp text and Bloom had no preview; the Network page's Status jumped from row to row ([menu.md](../docs/port/menu.md)) |
 | 0126 | `InstallerUi::run_task` takes a `cancel_note`, shown under the step's Cancel instead of "Cancelling removes everything this step has written so far.", which stays the default for the setup's own steps | A compile at a start keeps the parts it made when cancelled, and its screen said they were removed |
+| 0127 | A patched edition looks for a patch's words only where the guest invalidates its instruction cache (`patched::code_flushed(runtime, address, size)`; data-cache writebacks with `<prefix>_PATCHED_COMPARE_DCACHE=1`), keeps each unit's patch (`patched::Region`, `compare_region`, `reset_region`), and runs a unit on a compiled variant of exactly its patch (`<disc>.code/variants.<ext>`, `open_code_variants`, `Runtime::register_unit_variant`, `drop_unit_code`, `restore_retired_unit`, `unit_range`), on the release's code when the patch is gone, else interpreted with the patch added to `learned.txt` (`patched::patch_key`, `code_directory_for`); `psp_recomp --only ADDRESS,...` writes only those units; `<prefix>_TRACE_CACHE=1` logs ranged cache calls | A disc mod's changed code ran interpreted for good, and the data the game writes into an overlay sent more of it there: Emendatus's battles took 7.65 ms of guest time a frame against 2.7 on the release disc |
 
 Patches 0012 and 0013 were made on a separate worktree branch during the recompiled-build work and merged onto
 `dissidia` on 18 October 2026; patches 0014 and 0015 followed the same day (bring-up log, section "Stencil"), and
@@ -456,6 +458,10 @@ with llvm-mingw's `bin` on `PATH` and the dependency paths `tools/port/pk_cmake.
 `generated/` or `overlays/`, so it builds without the game: a 7.5 MB program, against 120 MB with the corpus linked
 in. Its `bin/` is laid out as an installation: the program, `psp_recomp.exe` and `sdk/` (the three headers the
 game's code includes, the two entry-point templates and `dispatch-calls.txt`).
+
+`D012Native --compile-game --compile-mod <folder>` compiles a disc mod's learned code in its code folder
+(`data/disc-mods/<mod>.code/`) instead, as a start does by itself (`host/d012_mod_code.cpp`,
+[disc-mods.md](../docs/port/disc-mods.md), 11).
 
 `D012Native --compile-game [--iso PATH] [--opt N] [--jobs N] [--force]` (`host/d012_compile_game.cpp`) makes the
 game's code from the player's disc, after `--install <iso>` has decrypted the executable into `game/`: it reads the

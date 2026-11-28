@@ -81,6 +81,7 @@
 // MIT licence; see port/README.md.
 
 #include "app_paths.hpp"
+#include "corpus_library.hpp"
 #include "d012_update_install.hpp"
 #include "install/installer.hpp"
 #include "install/user_data.hpp"
@@ -103,8 +104,10 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1004,11 +1007,422 @@ int run(const Options &options) {
     }
 }
 
+// ---- A disc mod's own code (PortableKit's host/patched_edition.hpp) -------
+//
+// While a disc mod plays, each unit of the game's code the mod patches runs
+// interpreted until it is compiled, and its patch goes into learned.txt in the
+// mod's code folder (data/disc-mods/<mod>.code/): "# edition <identity>", then
+// one line per patch, `<key> <region>|<first> <address>=<word> ...`, where
+// <region> is "main" or "overlay <the release overlay corpus's hash>". This
+// compiles each into variants.<dll|so> beside it: the release's executable or
+// overlay with that one patch applied, psp_recomp --prefix --only for that
+// unit (self-contained units, a few hundred milliseconds), clang, and a table
+// PortableKit reads (portablekit_variants). Two patches of one unit go into
+// separate images. compiled.txt holds the key of what the library was made
+// from (learned.txt and the tools), so a start compiles again only when the
+// mod has learned something new or the program's tools changed; each unit's
+// object is kept in cache/ by everything it is made from.
+
+struct LearnedPatch {
+    std::string key;  // 16 hex digits
+    std::string region;
+    std::uint32_t first{};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> words;
+};
+
+struct LearnedCode {
+    std::string edition;
+    std::vector<LearnedPatch> patches;
+    std::string text;  // the file, for the key
+};
+
+LearnedCode read_learned(const fs::path &file) {
+    LearnedCode learned;
+    const auto bytes = read_all(file);
+    learned.text.assign(bytes.begin(), bytes.end());
+    std::istringstream lines(learned.text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("# edition ", 0) == 0) {
+            learned.edition = line.substr(10);
+            continue;
+        }
+        if (line.empty() || line[0] == '#') continue;
+        const std::size_t space = line.find(' '), bar = line.find('|');
+        if (space != 16u || bar == std::string::npos || bar < space) continue;
+        LearnedPatch patch;
+        patch.key = line.substr(0, 16);
+        patch.region = line.substr(17, bar - 17);
+        std::istringstream rest(line.substr(bar + 1));
+        std::string first;
+        rest >> first;
+        patch.first = static_cast<std::uint32_t>(std::stoul(first, nullptr, 16));
+        for (std::string word; rest >> word;) {
+            const std::size_t equals = word.find('=');
+            if (equals == std::string::npos) continue;
+            patch.words.emplace_back(static_cast<std::uint32_t>(std::stoul(word.substr(0, equals), nullptr, 16)),
+                                     static_cast<std::uint32_t>(std::stoul(word.substr(equals + 1), nullptr, 16)));
+        }
+        if (!patch.words.empty()) learned.patches.push_back(std::move(patch));
+    }
+    if (learned.edition.empty()) throw Error(text(file) + " names no edition");
+    return learned;
+}
+
+// The release's file a region's code was compiled from, and how psp_recomp
+// is given it.
+struct RegionSource {
+    fs::path file;
+    std::uint32_t base{};
+    std::string dispatch_name;  // its rows of dispatch-calls.txt
+};
+
+// The file with words of its loaded image replaced, by their guest addresses.
+void write_patched_file(const fs::path &from, const fs::path &to,
+                        const std::vector<std::pair<std::uint32_t, std::uint32_t>> &words) {
+    std::vector<std::uint8_t> bytes = read_all(from);
+    const psprecomp::Elf32Image elf = psprecomp::Elf32Image::from_bytes(bytes, text(from));
+    for (const auto &[address, word] : words) {
+        bool placed = false;
+        for (const auto &segment : elf.segments()) {
+            if (segment.type != 1u || address < segment.vaddr || address + 4u > segment.vaddr + segment.file_size)
+                continue;
+            const std::size_t at = segment.offset + (address - segment.vaddr);
+            for (unsigned i = 0; i < 4u; ++i) bytes[at + i] = static_cast<std::uint8_t>(word >> (8u * i));
+            placed = true;
+            break;
+        }
+        if (!placed) throw Error("a learned word at " + hex32(address) + " is outside " + text(from));
+    }
+    write_all(to, std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+}
+
+int run_mod(const Options &options, const fs::path &code_dir) {
+    Paths p = find_paths(options);
+    p.log = code_dir / "compile-build.log";
+    Progress progress(code_dir / "compile-status.txt", false);
+    const auto started = std::chrono::steady_clock::now();
+    try {
+        check_inputs(p);
+        std::error_code ec;
+        const fs::path learned_file = code_dir / "learned.txt";
+        if (!fs::is_regular_file(learned_file, ec)) {
+            if (options.check_only) return 0;
+            throw Error("the mod has learned no code yet (" + text(learned_file) + ")");
+        }
+        const LearnedCode learned = read_learned(learned_file);
+        const fs::path library = code_dir / (std::string("variants") + library_extension(options));
+        std::string key;
+        {
+            std::ostringstream k;
+            k << "variants-abi=" << portablekit::kCodeVariantsAbiVersion << "\ncorpus-abi=" << psprecomp::kCorpusAbiVersion
+              << "\nopt=" << options.opt << "\neboot=" << portablekit::game().executable_sha256
+              << "\nlearned=" << sha256_text(learned.text) << "\nrecompiler=" << psprecomp::sha256_file(p.recompiler)
+              << "\n";
+            add_tools(k, p);
+            if (options.android) {
+                k << "flags";
+                for (const std::string &flag : compile_flags(options)) k << " " << flag;
+                k << "\n";
+            }
+            key = sha256_text(k.str());
+        }
+        {
+            std::ifstream stored(code_dir / "compiled.txt");
+            std::string line;
+            if (!options.force && std::getline(stored, line) && line == key && fs::is_regular_file(library, ec)) {
+                progress.finish("done", "The mod's code is already compiled.");
+                return 0;
+            }
+        }
+        if (options.check_only) return kNeedsCompile;
+        fs::remove(p.log, ec);
+        const fs::path work = code_dir / "work";
+        fs::remove_all(work, ec);
+        fs::create_directories(work, ec);
+
+        // 1. The release's files the patches were learned against.
+        progress.step("Reading the game's code from your disc", 1u + static_cast<unsigned>(std::size(kDiscFiles)));
+        std::map<std::string, RegionSource> sources;
+        sources["main"] = {p.eboot, kMainBase, "main"};
+        progress.advance();
+        {
+            portablekit::IsoImage disc(p.iso);
+            for (const DiscFile &file : kDiscFiles) {
+                const auto entry = disc.find(file.path);
+                if (!entry || entry->directory) throw Error(std::string("the disc has no ") + file.path);
+                std::vector<std::uint8_t> bytes(entry->size);
+                if (disc.read(std::uint64_t(entry->lba) * portablekit::IsoImage::kSectorSize, bytes) != bytes.size())
+                    throw Error(std::string("cannot read ") + file.path + " from the disc");
+                if (psprecomp::sha256_bytes(bytes) != file.sha256)
+                    throw Error(std::string(file.path) + " on the disc is not the v1.00 file");
+                const fs::path target = work / fs::path(file.path).filename();
+                write_all(target, std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+                const Image image = load_image(target);
+                const std::uint32_t code_size = std::min<std::uint32_t>(
+                    kHashWindow - portablekit::kOverlayHeaderBytes,
+                    static_cast<std::uint32_t>(image.bytes.size()) - portablekit::kOverlayHeaderBytes);
+                const std::uint64_t hash = fnv1a64(image.bytes.data(), portablekit::kOverlayHeaderBytes + code_size);
+                char region[40];
+                std::snprintf(region, sizeof region, "overlay %016llX", static_cast<unsigned long long>(hash));
+                sources[region] = {target, image.base, file.name};
+                progress.advance();
+            }
+        }
+
+        // 2. One image per patch of each unit, psp_recomp for those units only.
+        std::map<std::string, std::map<std::uint32_t, std::vector<const LearnedPatch *>>> by_region;
+        for (const LearnedPatch &patch : learned.patches) {
+            if (!sources.contains(patch.region)) {
+                note(p, "skipped a patch of " + patch.region + ": not code this port compiles");
+                continue;
+            }
+            by_region[patch.region][patch.first].push_back(&patch);
+        }
+        struct Image2 {
+            std::string region, prefix;
+            fs::path elf, generated;
+            std::vector<const LearnedPatch *> patches;
+        };
+        std::vector<Image2> images;
+        for (const auto &[region, units] : by_region) {
+            std::size_t most = 0;
+            for (const auto &[first, patches] : units) most = std::max(most, patches.size());
+            const std::string tag = region == "main" ? std::string("main") : "o" + region.substr(8, 8);
+            for (std::size_t k = 0; k < most; ++k) {
+                Image2 image;
+                image.region = region;
+                image.prefix = "var_" + tag + "_" + std::to_string(k);
+                for (const auto &[first, patches] : units)
+                    if (patches.size() > k) image.patches.push_back(patches[k]);
+                image.elf = work / (image.prefix + ".elf");
+                image.generated = work / image.prefix;
+                images.push_back(std::move(image));
+            }
+        }
+        const auto dispatch_bytes = read_all(p.sdk / "dispatch-calls.txt");
+        const std::string dispatch(dispatch_bytes.begin(), dispatch_bytes.end());
+        progress.step("Recompiling the mod's code to C++", static_cast<unsigned>(images.size()));
+        struct VariantUnit {
+            const LearnedPatch *patch;
+            fs::path source, generated;
+            std::string register_function;
+        };
+        std::vector<VariantUnit> variant_units;
+        for (const Image2 &image : images) {
+            const RegionSource &source = sources.at(image.region);
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> words;
+            std::string only;
+            for (const LearnedPatch *patch : image.patches) {
+                words.insert(words.end(), patch->words.begin(), patch->words.end());
+                only += (only.empty() ? "" : ",") + hex32(patch->first);
+            }
+            write_patched_file(source.file, image.elf, words);
+            std::vector<std::string> args{text(p.recompiler), text(image.elf), "--auto", text(image.generated),
+                                          hex32(source.base), "--prefix", image.prefix, "--only", only};
+            const auto rows = dispatch_calls(dispatch, source.dispatch_name);
+            args.insert(args.end(), rows.begin(), rows.end());
+            if (stop_asked()) throw Error(kStopped);
+            run_checked(args, p, "psp_recomp for " + image.prefix);
+            // Each unit's file, by the first address its registration names.
+            std::map<std::uint32_t, std::pair<fs::path, std::string>> written;
+            for (const auto &entry : fs::directory_iterator(image.generated)) {
+                const std::string name = text(entry.path().filename());
+                if (name.rfind("generated_unit_", 0) != 0) continue;
+                const auto source_bytes = read_all(entry.path());
+                const std::string_view code(reinterpret_cast<const char *>(source_bytes.data()), source_bytes.size());
+                const std::string marker = "void register_" + image.prefix + "_unit_";
+                const std::size_t at = code.rfind(marker);
+                const std::size_t call = at == std::string_view::npos ? at : code.find("register_function(0x", at);
+                if (call == std::string_view::npos) continue;
+                const std::size_t open = code.find('(', at);
+                const std::uint32_t first =
+                    static_cast<std::uint32_t>(std::stoul(std::string(code.substr(call + 18, 10)), nullptr, 16));
+                written[first] = {entry.path(), std::string(code.substr(at + 5, open - at - 5))};
+            }
+            for (const LearnedPatch *patch : image.patches) {
+                const auto found = written.find(patch->first);
+                if (found == written.end())
+                    throw Error("psp_recomp made no unit at " + hex32(patch->first) + " for " + image.prefix);
+                variant_units.push_back({patch, found->second.first, image.generated, found->second.second});
+            }
+            progress.advance();
+        }
+
+        // 3. The table PortableKit reads, as host/corpus_library.hpp lays it out.
+        {
+            std::ostringstream table;
+            table << "// Made by D012Native's mod compile from learned.txt.\n#include \"psprecomp/corpus_abi.hpp\"\n"
+                     "#include <cstddef>\n#include <cstdint>\n#if defined(_WIN32)\n#define D012_EXPORT "
+                     "__declspec(dllexport)\n#else\n#define D012_EXPORT __attribute__((visibility(\"default\")))\n"
+                     "#endif\nnamespace psprecomp {\n";
+            std::set<std::string> declared;
+            for (const VariantUnit &unit : variant_units)
+                if (declared.insert(unit.register_function).second)
+                    table << "void " << unit.register_function << "(CorpusRuntime &);\n";
+            table << "}\nnamespace {\nstruct CodeVariant {\n    const char *region;\n    std::uint32_t first;\n"
+                     "    std::uint64_t key;\n    void (*register_unit)(psprecomp::CorpusRuntime &);\n};\n"
+                     "const CodeVariant kVariants[] = {\n";
+            for (const VariantUnit &unit : variant_units)
+                table << "    {\"" << unit.patch->region << "\", " << hex32(unit.patch->first) << "u, 0x" << unit.patch->key
+                      << "ull, &psprecomp::" << unit.register_function << "},\n";
+            table << "};\n} // namespace\n"
+                     "extern \"C\" D012_EXPORT std::uint32_t portablekit_variants_abi_version() { return "
+                  << portablekit::kCodeVariantsAbiVersion
+                  << "u; }\n"
+                     "extern \"C\" D012_EXPORT std::uint32_t portablekit_corpus_abi_version() { return "
+                     "psprecomp::kCorpusAbiVersion; }\n"
+                     "extern \"C\" D012_EXPORT const char *portablekit_variants_edition() { return \""
+                  << learned.edition
+                  << "\"; }\n"
+                     "extern \"C\" D012_EXPORT const CodeVariant *portablekit_variants(std::size_t *count) {\n"
+                     "    *count = sizeof kVariants / sizeof kVariants[0];\n    return kVariants;\n}\n";
+            write_all(work / "variants_table.cpp", table.str());
+        }
+
+        // 4. Compile, in parallel, keeping each object in cache/ by its key.
+        struct Part {
+            fs::path source, include, object;
+        };
+        std::vector<Part> parts;
+        const fs::path cache = code_dir / "cache";
+        fs::create_directories(cache, ec);
+        std::string part_base;
+        {
+            std::ostringstream base;
+            base << "corpus-abi=" << psprecomp::kCorpusAbiVersion << "\ncompile";
+            for (const std::string &flag : compile_flags(options)) base << " " << flag;
+            base << "\n";
+            add_tools(base, p);
+            part_base = base.str();
+        }
+        const auto add_part = [&](const fs::path &source, const fs::path &include) {
+            std::string headers;
+            if (!include.empty())
+                for (const auto &[name, path] : files_under(include))
+                    if (path.extension() == ".hpp") headers += "header " + name + "=" + psprecomp::sha256_file(path) + "\n";
+            const std::string part_key = sha256_text(part_base + headers + "unit " + text(source.filename()) + "=" +
+                                                     psprecomp::sha256_file(source));
+            parts.push_back({source, include, cache / (part_key + ".o")});
+        };
+        for (const VariantUnit &unit : variant_units) add_part(unit.source, unit.generated);
+        add_part(work / "variants_table.cpp", {});
+        add_part(p.sdk / "d012_math.cpp", {});
+        std::vector<const Part *> to_compile;
+        for (const Part &part : parts)
+            if (!fs::is_regular_file(part.object, ec)) to_compile.push_back(&part);
+        const unsigned jobs = options.jobs != 0 ? options.jobs : default_jobs();
+        progress.step("Compiling the mod's code (" + std::to_string(to_compile.size()) + " parts, " +
+                          std::to_string(jobs) + " at a time)",
+                      static_cast<unsigned>(to_compile.size()));
+        const std::string compiler = text(p.compiler);
+        const std::string sdk_include = text(p.sdk / "include");
+        std::vector<std::string> flags = target_args(p);
+        for (const std::string &flag : compile_flags(options)) flags.push_back(flag);
+        std::atomic<std::size_t> next{0};
+        std::atomic<bool> failed{false};
+        std::string failure;
+        std::mutex failure_lock;
+        std::vector<std::thread> workers;
+        for (unsigned j = 0; j < std::min<std::size_t>(jobs, to_compile.size()); ++j)
+            workers.emplace_back([&] {
+                for (std::size_t i = next++; i < to_compile.size() && !failed && !stop_asked(); i = next++) {
+                    const Part &part = *to_compile[i];
+                    const fs::path partial = fs::path(part.object).concat(".partial");
+                    std::vector<std::string> args{compiler};
+                    args.insert(args.end(), flags.begin(), flags.end());
+                    args.insert(args.end(), {"-I", sdk_include});
+                    if (!part.include.empty()) args.insert(args.end(), {"-I", text(part.include)});
+                    args.insert(args.end(), {"-c", text(part.source), "-o", text(partial)});
+                    const fs::path part_log = work / ("p" + std::to_string(i) + ".log");
+                    int code = run_program(args, part_log);
+                    if (code == 0) {
+                        std::error_code rename_ec;
+                        fs::rename(partial, part.object, rename_ec);
+                        if (rename_ec) code = -1;
+                    }
+                    if (code != 0) {
+                        const std::lock_guard<std::mutex> guard(failure_lock);
+                        if (!failed.exchange(true))
+                            failure = "compiling " + text(part.source.filename()) + " failed (exit code " +
+                                      std::to_string(code) + "); see " + text(part_log);
+                        return;
+                    }
+                    progress.advance();
+                }
+            });
+        for (std::thread &worker : workers) worker.join();
+        if (failed) throw Error(failure);
+        if (stop_asked()) throw Error(kStopped);
+
+        // 5. Link, then put it in place of the old one.
+        progress.step("Linking the mod's code", 1u);
+        const fs::path rsp = work / "variants.rsp";
+        {
+            std::ofstream out(rsp, std::ios::binary);
+            for (const Part &part : parts) {
+                std::string name = text(part.object);
+                std::replace(name.begin(), name.end(), '\\', '/');
+                out << '"' << name << "\"\n";
+            }
+        }
+        const fs::path linked = fs::path(library).concat(".new");
+        std::vector<std::string> args{compiler};
+        const std::vector<std::string> target = target_args(p);
+        args.insert(args.end(), target.begin(), target.end());
+        for (const std::string &flag : link_flags(options)) args.push_back(flag);
+        args.insert(args.end(), {"-o", text(linked), "@" + text(rsp)});
+        run_checked(args, p, "linking the mod's code");
+        fs::remove(library, ec);
+        fs::rename(linked, library, ec);
+        if (ec) throw Error("cannot replace " + text(library) + " (is the game running?): " + ec.message());
+        write_all(code_dir / "compiled.txt", key + "\n");
+        progress.advance();
+        // The cache keeps this compile's objects only.
+        {
+            std::set<fs::path> used;
+            for (const Part &part : parts) used.insert(part.object);
+            std::vector<fs::path> stale;
+            for (const auto &entry : fs::directory_iterator(cache, ec))
+                if (!used.contains(entry.path())) stale.push_back(entry.path());
+            for (const fs::path &path : stale) fs::remove(path, ec);
+        }
+        if (!options.keep_work) fs::remove_all(work, ec);
+        const auto seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
+        progress.finish("done", "The mod's code is compiled (" + std::to_string(variant_units.size()) + " parts in " +
+                                    std::to_string(seconds / 60) + " min " + std::to_string(seconds % 60) + " s).");
+        return 0;
+    } catch (const std::exception &e) {
+        progress.finish("failed", e.what());
+        return 1;
+    }
+}
+
 } // namespace
 
 // What run_here and run_in_app return with check_only when the code must be
 // made again.
 int needs_compile_code() { return kNeedsCompile; }
+
+// A disc mod's code, in this process (host/d012_mod_code.cpp): 0 when it is
+// compiled or has nothing to compile; kNeedsCompile with check_only when it
+// must compile; 1 when it failed, the reason given to the listener.
+int run_mod_code(const std::filesystem::path &code_dir, bool check_only,
+                 std::function<void(const std::string &, unsigned)> listener, std::function<bool()> stop) {
+    Options options;
+#if defined(PORTABLEKIT_ANDROID_APP)
+    options.android = true;
+#endif
+    options.check_only = check_only;
+    g_listener = std::move(listener);
+    g_stop = std::move(stop);
+    const int code = run_mod(options, code_dir);
+    g_listener = nullptr;
+    g_stop = nullptr;
+    return code;
+}
 
 #if defined(PORTABLEKIT_ANDROID_APP)
 // The Android app's compile (host/d012_device_compile.cpp): the same steps,
@@ -1052,6 +1466,7 @@ int run_here(bool check_only, std::function<void(const std::string &, unsigned)>
 
 int main(int argc, char **argv) {
     Options options;
+    fs::path mod_code;  // --compile-mod: a disc mod's code folder instead of the game's code
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg = argv[i];
         auto value = [&]() -> const char * {
@@ -1073,13 +1488,16 @@ int main(int argc, char **argv) {
             options.keep_work = true;
         } else if (arg == "--launcher-progress") {
             options.launcher = true;
+        } else if (arg == "--compile-mod") {
+            mod_code = path_of(value());
         } else {
             std::cerr << "--compile-game: unknown option " << arg
                       << "\nusage: D012Native --compile-game [--iso PATH] [--opt N] [--jobs N] [--force] [--keep-work] "
-                         "[--launcher-progress]\n";
+                         "[--launcher-progress] [--compile-mod <mod code folder>]\n";
             return 2;
         }
     }
+    if (!mod_code.empty()) return run_mod(options, mod_code);
     return run(options);
 }
 #endif

@@ -1,0 +1,1116 @@
+From bf8a94c01346f2b02f2bd25ded58a05028c9e5f2 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 16:32:06 +1030
+Subject: [PATCH] Patched editions: compiled variants of a patch's units,
+ learned as they run
+
+A patch's words are looked for only where the guest invalidates its
+instruction cache (sceKernelIcacheInvalidateRange over its range,
+...InvalidateAll over everything), and in a whole image when it is
+loaded: a patch takes effect only after that on a PSP and in an emulator,
+and the data a game writes is never taken for code. Before, every cache
+flush compared everything, and the floats and pointers Dissidia 012 writes
+into an overlay's zero-filled parts sent 21 more of its units to the
+interpreter. <prefix>_PATCHED_COMPARE_DCACHE=1 compares data-cache
+writebacks again.
+
+The executable and each patched overlay are a patched::Region: the words
+that differ from the release's, by unit. A unit with no patch runs the
+release's code again; one whose patch has a compiled variant runs that;
+any other runs the interpreter, and its patch is added to learned.txt in
+the edition's code folder (<disc stem>.code/, first line "# edition
+<identity>"), for a port's compile step. The variants come from
+variants.<dll|so> there: generated units of the release's image with each
+patch applied (psp_recomp --prefix, --only for those units), and a table
+(portablekit_variants; open_code_variants). A variant is registered
+around the host replacements in its unit (Runtime::register_unit_variant)
+and dropped again (drop_unit_code); restore_retired_unit gives a unit its
+own code back. A patched overlay's units go back to the release's code
+before its registrations are parked. learned.txt and the library of
+another edition are dropped at start.
+
+psp_recomp --only ADDRESS,... writes only the units holding those
+addresses (0.8 s for an image against 18 s for all of its units).
+<prefix>_TRACE_CACHE=1 logs each ranged cache call and its caller.
+
+Verified with Dissidia 012 and the Emendatus mod (Windows, clang, installer
+build): a Quick Battle's guest time went from 7.65 ms a frame to 4.80 with
+the ranged comparisons, and to 3.00 once the port compiled the 73 patches
+learned in that session (release disc 2.7); every changed unit ran a
+variant. The release disc starts as before. Framework tests pass, a new one
+for the unit variants included (MSVC). Not run: Linux, macOS, Android.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/corpus_library.cpp       |  26 +++
+ host/corpus_library.hpp       |  26 +++
+ host/hle/hle_system.cpp       |  21 ++-
+ host/overlays.cpp             |  80 +++------
+ host/patched_edition.cpp      | 314 +++++++++++++++++++++++++++++-----
+ host/patched_edition.hpp      |  66 ++++++-
+ include/psprecomp/runtime.hpp |  28 +++
+ src/runtime.cpp               | 120 +++++++++++++
+ tests/test_main.cpp           |  41 +++++
+ tools/codegen_main.cpp        |  22 ++-
+ 10 files changed, 635 insertions(+), 109 deletions(-)
+
+diff --git a/host/corpus_library.cpp b/host/corpus_library.cpp
+index ec17aaf..1f05b8e 100644
+--- a/host/corpus_library.cpp
++++ b/host/corpus_library.cpp
+@@ -61,6 +61,32 @@ std::optional<CorpusLibrary> open_corpus_library(const std::filesystem::path &pa
+     return CorpusLibrary{path, register_all, handle};
+ }
+ 
++std::optional<CodeVariantsLibrary> open_code_variants(const std::filesystem::path &path, std::string &error) {
++    void *handle = open_library(path, error);
++    if (handle == nullptr) return std::nullopt;
++    using VersionFn = std::uint32_t (*)();
++    using TextFn = const char *(*)();
++    using ListFn = const CodeVariant *(*)(std::size_t *);
++    const auto version = reinterpret_cast<VersionFn>(symbol(handle, "portablekit_variants_abi_version"));
++    const auto corpus_version = reinterpret_cast<VersionFn>(symbol(handle, "portablekit_corpus_abi_version"));
++    const auto edition = reinterpret_cast<TextFn>(symbol(handle, "portablekit_variants_edition"));
++    const auto list = reinterpret_cast<ListFn>(symbol(handle, "portablekit_variants"));
++    if (version == nullptr || corpus_version == nullptr || edition == nullptr || list == nullptr) {
++        error = "not a variants library";
++        return std::nullopt;
++    }
++    if (version() != kCodeVariantsAbiVersion || corpus_version() != psprecomp::kCorpusAbiVersion) {
++        error = "built for another variants or corpus ABI (" + std::to_string(version()) + ", " +
++                std::to_string(corpus_version()) + ")";
++        return std::nullopt;
++    }
++    std::size_t count = 0u;
++    const CodeVariant *entries = list(&count);
++    CodeVariantsLibrary library{path, edition(), {}, handle};
++    if (entries != nullptr) library.variants.assign(entries, entries + count);
++    return library;
++}
++
+ std::filesystem::path variant_corpus_path(const ProfileVariant &variant) {
+ #if defined(_WIN32)
+     const char *extension = ".dll";
+diff --git a/host/corpus_library.hpp b/host/corpus_library.hpp
+index 2f87ab8..e335642 100644
+--- a/host/corpus_library.hpp
++++ b/host/corpus_library.hpp
+@@ -14,6 +14,7 @@
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <vector>
+ 
+ namespace portablekit {
+ 
+@@ -31,6 +32,31 @@ struct CorpusLibrary {
+                                                                std::string_view executable_sha256,
+                                                                std::string &error);
+ 
++// A patched edition's compiled variants of the release's units
++// (patched_edition.hpp): a library a port's compile step makes from the
++// edition's learned patches, with nothing but generated units and these
++// extern "C" entry points:
++//   std::uint32_t portablekit_variants_abi_version()   kCodeVariantsAbiVersion
++//   const char *portablekit_variants_edition()         the edition's identity
++//   const CodeVariant *portablekit_variants(std::size_t *count)
++// The library declares CodeVariant itself, with this layout.
++inline constexpr std::uint32_t kCodeVariantsAbiVersion = 1u;
++struct CodeVariant {
++    const char *region;          // "main", or "overlay <corpus hash>"
++    std::uint32_t first;         // the release unit's first address
++    std::uint64_t key;           // patched::patch_key() of the patch
++    void (*register_unit)(psprecomp::CorpusRuntime &);
++};
++struct CodeVariantsLibrary {
++    std::filesystem::path path;
++    std::string edition;
++    std::vector<CodeVariant> variants;
++    void *handle{};
++};
++// Opens it and checks its ABI (the variants' and the corpus's). Never closed.
++[[nodiscard]] std::optional<CodeVariantsLibrary> open_code_variants(const std::filesystem::path &path,
++                                                                    std::string &error);
++
+ // Where a port's build puts an edition's corpus: corpora/<key>.<ext> next to
+ // the executable.
+ [[nodiscard]] std::filesystem::path variant_corpus_path(const ProfileVariant &variant);
+diff --git a/host/hle/hle_system.cpp b/host/hle/hle_system.cpp
+index c71496e..74b163f 100644
+--- a/host/hle/hle_system.cpp
++++ b/host/hle/hle_system.cpp
+@@ -49,7 +49,12 @@ void register_utils(HleRegistrar &hle) {
+                              "sceKernelDcacheInvalidateRange", "sceKernelSetGPO"})
+         hle.add("UtilsForUser", name, success);
+     // A patched edition may be writing code: patched_edition.hpp looks.
++    // <prefix>_TRACE_CACHE=1 (proof of concept): each ranged flush, with its caller.
++    static const bool trace_cache = portablekit::env("TRACE_CACHE") != nullptr;
+     const auto flush_dcache_range = [](Runtime &rt, AllegrexContext &ctx) {
++        if (trace_cache)
++            std::cout << "[cache] dcache writeback " << psprecomp::hex32(arg(ctx, 0)) << " +" << arg(ctx, 1) << " from "
++                      << psprecomp::hex32(ctx.gpr[31]) << std::endl;
+         patched::data_flushed(rt, arg(ctx, 0), arg(ctx, 1));
+         kernel().finish(ctx, 0u);
+     };
+@@ -57,14 +62,22 @@ void register_utils(HleRegistrar &hle) {
+     hle.add("UtilsForUser", "sceKernelDcacheWritebackInvalidateRange", flush_dcache_range);
+     // The guest flushes the instruction cache after copying code into an overlay
+     // slot, which is the profile's cue to re-check which overlay is loaded.
+-    const auto flush_icache = [](Runtime &rt, AllegrexContext &ctx) {
+-        patched::code_flushed(rt);
++    const auto flush_icache = [](Runtime &rt, AllegrexContext &ctx, std::uint32_t address, std::uint32_t size) {
++        patched::code_flushed(rt, address, size);
+         forget_unmatched_overlays();
+         revalidate_overlays(rt);
+         kernel().finish(ctx, 0u);
+     };
+-    hle.add("UtilsForUser", "sceKernelIcacheInvalidateAll", flush_icache);
+-    hle.add("UtilsForUser", "sceKernelIcacheInvalidateRange", flush_icache);
++    hle.add("UtilsForUser", "sceKernelIcacheInvalidateAll", [flush_icache](Runtime &rt, AllegrexContext &ctx) {
++        if (trace_cache) std::cout << "[cache] icache all from " << psprecomp::hex32(ctx.gpr[31]) << std::endl;
++        flush_icache(rt, ctx, 0u, 0xFFFFFFFFu);
++    });
++    hle.add("UtilsForUser", "sceKernelIcacheInvalidateRange", [flush_icache](Runtime &rt, AllegrexContext &ctx) {
++        if (trace_cache)
++            std::cout << "[cache] icache range " << psprecomp::hex32(arg(ctx, 0)) << " +" << arg(ctx, 1) << " from "
++                      << psprecomp::hex32(ctx.gpr[31]) << std::endl;
++        flush_icache(rt, ctx, arg(ctx, 0), arg(ctx, 1));
++    });
+     hle.add("UtilsForUser", "sceKernelLibcTime", [](Runtime &rt, AllegrexContext &ctx) {
+         const auto seconds = static_cast<std::uint32_t>(guest_unix_us() / 1'000'000u);
+         if (arg(ctx, 0) != 0u) rt.memory().store32(arg(ctx, 0), seconds);
+diff --git a/host/overlays.cpp b/host/overlays.cpp
+index c815ff3..395fc35 100644
+--- a/host/overlays.cpp
++++ b/host/overlays.cpp
+@@ -21,7 +21,9 @@
+ #include <fstream>
+ #include <iostream>
+ #include <map>
++#include <iomanip>
+ #include <set>
++#include <sstream>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -312,7 +314,7 @@ bool overlay_parking() {
+ struct PatchedSlot {
+     std::uint64_t header{};
+     std::uint64_t corpus{};
+-    std::set<std::uint32_t> changed;  // the words found changed so far
++    patched::Region region;  // its words and units against the release's image
+ };
+ std::map<std::uint32_t, PatchedSlot> &patched_slots() {
+     static std::map<std::uint32_t, PatchedSlot> slots;
+@@ -351,29 +353,26 @@ bool install_patched_overlay(Runtime &runtime, std::uint32_t slot_start) {
+         runtime.reserve_functions(best->size / 4u);
+         best->install(runtime);
+     }
+-    const std::uint8_t *loaded = runtime.memory().raw_pointer(slot_start, static_cast<std::uint32_t>(best_words * 4u));
+     std::size_t units = 0u;
+-    std::set<std::uint32_t> changed;
+-    for (std::size_t i = 0; i < best_words; ++i) {
+-        if (std::memcmp(loaded + i * 4u, best_image->data() + i * 4u, 4u) == 0) continue;
+-        changed.insert(slot_start + static_cast<std::uint32_t>(i * 4u));
+-        if (runtime.retire_recompiled_unit(slot_start + static_cast<std::uint32_t>(i * 4u)) != 0u) ++units;
+-        if (patched::trace_every_word()) {
+-            std::uint32_t was = 0u, now = 0u;
+-            std::memcpy(&was, best_image->data() + i * 4u, 4u);
+-            std::memcpy(&now, loaded + i * 4u, 4u);
+-            patched::trace_word(runtime, slot_start + static_cast<std::uint32_t>(i * 4u), was, now);
+-        }
+-    }
+     if (patched::interpret_all_of("overlays"))
+         for (std::size_t i = 0; i < best_words; ++i)
+             if (runtime.retire_recompiled_unit(slot_start + static_cast<std::uint32_t>(i * 4u)) != 0u) ++units;
+     const std::uint64_t header = header_hash(runtime.memory(), slot_start);
+     installed_overlays()[slot_start] = best->hash;
+     installed_headers()[slot_start] = header;
+-    patched_slots()[slot_start] = PatchedSlot{header, best->hash, std::move(changed)};
+-    std::cout << "[patched] overlay " << best->name << ": " << best_changed << " changed words, " << units
+-              << " recompiled units interpreted" << std::endl;
++    PatchedSlot &slot = patched_slots()[slot_start];
++    slot = PatchedSlot{header, best->hash, {}};
++    std::ostringstream name;
++    name << "overlay " << std::hex << std::uppercase << std::setw(16) << std::setfill('0') << best->hash;
++    slot.region.name = name.str();
++    slot.region.start = slot_start;
++    slot.region.end = slot_start + static_cast<std::uint32_t>(best_words * 4u);
++    slot.region.release = best_image->data();
++    std::cout << "[patched] overlay " << best->name << ": " << best_changed << " words differ from the release's"
++              << std::endl;
++    // Just loaded, so every word that differs is the patch's: none is data the
++    // game wrote yet.
++    patched::compare_region(runtime, slot.region, slot.region.start, slot.region.end);
+     return true;
+ }
+ 
+@@ -471,8 +470,14 @@ void revalidate_overlays(Runtime &runtime) {
+             continue;
+         }
+         // A different overlay now occupies the slot: drop the stale code so the
+-        // next dispatch there goes through the miss hook.
++        // next dispatch there goes through the miss hook. A patched one's units
++        // go back to the release's code first, so that what is parked is the
++        // corpus as it was installed.
+         const auto started = std::chrono::steady_clock::now();
++        if (const auto patched_slot = patched_slots().find(slot_start); patched_slot != patched_slots().end()) {
++            patched::reset_region(runtime, patched_slot->second.region);
++            patched_slots().erase(patched_slot);
++        }
+         if (overlay_parking()) runtime.park_functions(corpus->hash, corpus->base, corpus->base + corpus->size);
+         else runtime.unregister_functions(corpus->base, corpus->base + corpus->size);
+         std::cout << "[overlay] " << corpus->name << " was replaced in " << psprecomp::hex32(slot_start) << " ("
+@@ -487,47 +492,10 @@ void revalidate_overlays(Runtime &runtime) {
+ void forget_unmatched_overlays() { unmatched_slots().clear(); }
+ 
+ void recompare_patched_overlays(Runtime &runtime, std::uint32_t from, std::uint32_t to) {
+-    constexpr std::uint32_t kChunk = 256u;
+     for (auto &[slot_start, slot] : patched_slots()) {
+         // Swapped out: compared whole when it is installed again.
+         if (slot.header != header_hash(runtime.memory(), slot_start)) continue;
+-        const OverlayCorpus *corpus = nullptr;
+-        for (const OverlayCorpus &candidate : overlay_corpora())
+-            if (candidate.base == slot_start && candidate.hash == slot.corpus) corpus = &candidate;
+-        if (corpus == nullptr) continue;
+-        const std::vector<std::uint8_t> *image = patched::overlay_baseline(corpus->base, corpus->code_size, corpus->hash);
+-        if (image == nullptr) continue;
+-        const std::uint32_t size = static_cast<std::uint32_t>(std::min<std::size_t>(image->size(), corpus->size)) & ~3u;
+-        const std::uint32_t begin = std::max(from, slot_start) - slot_start;
+-        const std::uint32_t end =
+-            static_cast<std::uint32_t>(std::min<std::uint64_t>(to, std::uint64_t{slot_start} + size) - slot_start);
+-        if (std::uint64_t{from} >= std::uint64_t{slot_start} + size || to <= slot_start || begin >= end) continue;
+-        const std::uint8_t *loaded = runtime.memory().raw_pointer(slot_start, size);
+-        if (loaded == nullptr) continue;
+-        std::size_t words = 0u, units = 0u;
+-        for (std::uint32_t offset = begin & ~3u; offset < end;) {
+-            const std::uint32_t length = std::min(kChunk, end - offset);
+-            if (std::memcmp(loaded + offset, image->data() + offset, length) != 0) {
+-                for (std::uint32_t at = offset; at + 4u <= offset + length; at += 4u) {
+-                    if (std::memcmp(loaded + at, image->data() + at, 4u) == 0) continue;
+-                    const std::uint32_t address = slot_start + at;
+-                    if (!slot.changed.insert(address).second) continue;
+-                    ++words;
+-                    if (runtime.retire_recompiled_unit(address) != 0u) ++units;
+-                    if (patched::trace_every_word()) {
+-                        std::uint32_t was = 0u, now = 0u;
+-                        std::memcpy(&was, image->data() + at, 4u);
+-                        std::memcpy(&now, loaded + at, 4u);
+-                        patched::trace_word(runtime, address, was, now);
+-                    }
+-                }
+-            }
+-            offset += length;
+-        }
+-        // Words of its data change as the game runs: only code is news.
+-        if (units != 0u)
+-            std::cout << "[patched] overlay " << corpus->name << ": " << words << " more changed words, " << units
+-                      << " more recompiled units interpreted" << std::endl;
++        patched::compare_region(runtime, slot.region, from, to);
+     }
+ }
+ 
+diff --git a/host/patched_edition.cpp b/host/patched_edition.cpp
+index f0a6caf..58b7c51 100644
+--- a/host/patched_edition.cpp
++++ b/host/patched_edition.cpp
+@@ -1,5 +1,6 @@
+ #include "patched_edition.hpp"
+ 
++#include "corpus_library.hpp"
+ #include "disc_patch.hpp"
+ #include "kernel/iso_image.hpp"
+ #include "overlay_module.hpp"
+@@ -14,10 +15,15 @@
+ #include <algorithm>
+ #include <cstdlib>
+ #include <cstring>
++#include <fstream>
+ #include <iostream>
++#include <iomanip>
++#include <iterator>
+ #include <map>
+ #include <set>
+ #include <span>
++#include <sstream>
++#include <tuple>
+ 
+ namespace portablekit::patched {
+ namespace {
+@@ -35,10 +41,14 @@ struct Baseline {
+ struct State {
+     bool active = false;
+     std::string identity;
++    std::filesystem::path disc;
+     std::uint32_t code_start = 0u;
+     std::vector<std::uint8_t> code;  // the release's image from code_start on
+-    std::set<std::uint32_t> changed;  // words already seen to differ
++    Region main;                     // the executable's code
+     std::filesystem::path release_disc;
++    // The variants library's units, by region, first address and patch key.
++    std::map<std::tuple<std::string, std::uint32_t, std::uint64_t>, void (*)(psprecomp::CorpusRuntime &)> variants;
++    std::set<std::uint64_t> learned;  // the keys in learned.txt
+     bool overlays_read = false;
+     std::vector<std::vector<std::uint8_t>> overlay_files;
+     std::map<std::uint64_t, std::vector<std::uint8_t>> baselines;
+@@ -150,42 +160,238 @@ void trace_word(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_
+ 
+ namespace {
+ 
+-void compare_code(psprecomp::Runtime &runtime, std::uint32_t from, std::uint32_t to) {
++bool interpreted_wholly(const Region &region) {
++    return interpret_all_of(region.name == "main" ? "main" : "overlays");
++}
++
++std::string hex64(std::uint64_t value) {
++    std::ostringstream out;
++    out << std::hex << std::uppercase << std::setw(16) << std::setfill('0') << value;
++    return out.str();
++}
++
++// The unit the region's word at `address` is in, found through the runtime's
++// registrations the first time; null for a word no generated unit covers.
++Region::Unit *unit_of(psprecomp::Runtime &runtime, Region &region, std::uint32_t address) {
++    auto it = region.units.upper_bound(address);
++    if (it != region.units.begin()) {
++        --it;
++        if (address <= it->second.last) return &it->second;
++    }
++    std::uint32_t first = 0u, last = 0u;
++    if (!runtime.unit_range(address, first, last)) return nullptr;
++    Region::Unit unit{first, last};
++    std::uint32_t retired_first = 0u, retired_last = 0u;
++    if (runtime.retired_unit_range(address, retired_first, retired_last)) unit.code = Region::Unit::Code::Interpreted;
++    return &region.units.emplace(first, unit).first->second;
++}
++
++// A patch with no compiled variant, kept in learned.txt for the compile step.
++void learn(const Region &region, const Region::Unit &unit, std::uint64_t key,
++           const std::vector<std::pair<std::uint32_t, std::uint32_t>> &words) {
++    State &s = state();
++    if (!s.learned.insert(key).second) return;
++    const std::filesystem::path directory = code_directory();
++    if (directory.empty()) return;
++    std::error_code ec;
++    std::filesystem::create_directories(directory, ec);
++    const bool fresh = !std::filesystem::is_regular_file(directory / "learned.txt", ec);
++    std::ofstream out(directory / "learned.txt", std::ios::binary | std::ios::app);
++    if (fresh) out << "# edition " << s.identity << "\n";
++    out << hex64(key) << ' ' << region.name << '|' << psprecomp::hex32(unit.first);
++    for (const auto &[address, word] : words) out << ' ' << psprecomp::hex32(address) << '=' << psprecomp::hex32(word);
++    out << '\n';
++    std::cout << "[patched] learned " << region.name << " unit " << psprecomp::hex32(unit.first) << ": " << words.size()
++              << " patched word" << (words.size() == 1u ? "" : "s") << ", interpreted until compiled" << std::endl;
++}
++
++// Puts `unit` on the code its patch wants: the release's, a variant, or the
++// interpreter. Returns what it runs now.
++Region::Unit::Code settle(psprecomp::Runtime &runtime, Region &region, Region::Unit &unit) {
++    using Code = Region::Unit::Code;
+     State &s = state();
+-    const std::uint32_t end = s.code_start + static_cast<std::uint32_t>(s.code.size());
+-    from = std::max(from, s.code_start) & ~3u;
+-    to = std::min(to, end);
+-    if (from >= to) return;
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> words;
++    for (auto it = region.patches.lower_bound(unit.first); it != region.patches.end() && it->first <= unit.last; ++it)
++        words.emplace_back(*it);
++    Code want = Code::Release;
++    std::uint64_t key = 0u;
++    void (*variant)(psprecomp::CorpusRuntime &) = nullptr;
++    if (!words.empty()) {
++        key = patch_key(region.name, unit.first, words);
++        const auto found = s.variants.find({region.name, unit.first, key});
++        if (found != s.variants.end()) {
++            variant = found->second;
++            want = Code::Variant;
++        } else {
++            want = Code::Interpreted;
++            learn(region, unit, key, words);
++        }
++    }
++    if (interpreted_wholly(region)) want = Code::Interpreted;
++    if (want == unit.code && (want != Code::Variant || key == unit.key)) return unit.code;
++
++    // Off the code it runs now...
++    if (unit.code == Code::Variant) runtime.drop_unit_code(unit.first, unit.last);
++    else if (unit.code == Code::Release && want != Code::Release) runtime.retire_recompiled_unit(unit.first);
++    // ...onto the one it wants.
++    if (want == Code::Release) runtime.restore_retired_unit(unit.first);
++    else if (want == Code::Variant) runtime.register_unit_variant(unit.first, unit.last, variant);
++    unit.code = want;
++    unit.key = want == Code::Variant ? key : 0u;
++    return want;
++}
++
++} // namespace
++
++void compare_region(psprecomp::Runtime &runtime, Region &region, std::uint32_t from, std::uint32_t to) {
++    from = std::max(from, region.start) & ~3u;
++    to = std::min(to, region.end);
++    if (from >= to || region.release == nullptr) return;
+     const std::uint8_t *memory = runtime.memory().raw_pointer(from, to - from);
+     if (memory == nullptr) return;
+-    const std::uint8_t *release = s.code.data() + (from - s.code_start);
++    const std::uint8_t *release = region.release + (from - region.start);
++    std::set<std::uint32_t> touched;  // first addresses of the units whose patch changed
++    std::uint32_t words = 0u;
++    const auto note = [&](std::uint32_t address) {
++        if (Region::Unit *unit = unit_of(runtime, region, address)) touched.insert(unit->first);
++    };
++    // Words a patch had changed that hold the release's again.
++    for (auto it = region.patches.lower_bound(from); it != region.patches.end() && it->first < to;) {
++        const std::uint32_t at = it->first - from;
++        if (std::memcmp(memory + at, release + at, 4u) != 0) {
++            ++it;
++            continue;
++        }
++        note(it->first);
++        ++words;
++        it = region.patches.erase(it);
++    }
++    // Words that differ from the release now.
+     const std::uint32_t size = to - from;
+-    std::uint32_t units = 0u, words = 0u;
+     for (std::uint32_t offset = 0u; offset < size;) {
+         const std::uint32_t length = std::min(kCompareChunk, size - offset);
+         if (std::memcmp(memory + offset, release + offset, length) != 0) {
+             for (std::uint32_t at = offset; at + 4u <= offset + length; at += 4u) {
+                 if (std::memcmp(memory + at, release + at, 4u) == 0) continue;
+-                const std::uint32_t address = from + at;
+-                if (!s.changed.insert(address).second) continue;
++                const std::uint32_t address = from + at, now = le32(memory + at);
++                const auto [entry, added] = region.patches.try_emplace(address, now);
++                if (!added && entry->second == now) continue;
++                entry->second = now;
+                 ++words;
+-                const std::uint32_t taken = runtime.retire_recompiled_unit(address);
+-                if (taken != 0u) ++units;
+-                if (trace_every_word()) trace_word(runtime, address, le32(release + at), le32(memory + at));
+-                // <prefix>_TRACE_PATCHED=1: each word that took a unit with it.
+-                static const bool trace = portablekit::env("TRACE_PATCHED") != nullptr;
+-                if (trace && taken != 0u)
+-                    std::cout << "[patched] " << psprecomp::hex32(address) << ": " << psprecomp::hex32(le32(release + at))
+-                              << " -> " << psprecomp::hex32(le32(memory + at)) << ", " << taken << " addresses interpreted"
+-                              << std::endl;
++                note(address);
++                if (trace_every_word()) trace_word(runtime, address, le32(release + at), now);
+             }
+         }
+         offset += length;
+     }
+-    // Words of the executable's data change as the game runs: only code is news.
+-    if (units != 0u)
+-        std::cout << "[patched] the executable: " << words << " changed word" << (words == 1u ? "" : "s") << ", "
+-                  << units << " more recompiled unit" << (units == 1u ? "" : "s") << " interpreted" << std::endl;
++    if (touched.empty()) return;
++    std::uint32_t release_units = 0u, variants = 0u, interpreted = 0u;
++    for (const std::uint32_t first : touched) {
++        switch (settle(runtime, region, region.units.at(first))) {
++        case Region::Unit::Code::Release: ++release_units; break;
++        case Region::Unit::Code::Variant: ++variants; break;
++        case Region::Unit::Code::Interpreted: ++interpreted; break;
++        }
++    }
++    std::cout << "[patched] " << (region.name == "main" ? std::string("the executable") : region.name) << ": " << words
++              << " word" << (words == 1u ? "" : "s") << " changed; of its units, " << variants << " run compiled variants, "
++              << interpreted << " the interpreter, " << release_units << " the release's code" << std::endl;
++}
++
++void reset_region(psprecomp::Runtime &runtime, Region &region) {
++    region.patches.clear();
++    for (auto &[first, unit] : region.units) {
++        if (unit.code == Region::Unit::Code::Variant) runtime.drop_unit_code(unit.first, unit.last);
++        if (unit.code != Region::Unit::Code::Release) runtime.restore_retired_unit(unit.first);
++    }
++    region.units.clear();
++}
++
++std::uint64_t patch_key(std::string_view region, std::uint32_t first,
++                        const std::vector<std::pair<std::uint32_t, std::uint32_t>> &words) {
++    std::uint64_t hash = 0xCBF29CE484222325ull;
++    const auto feed = [&](const void *data, std::size_t size) {
++        const auto *bytes = static_cast<const std::uint8_t *>(data);
++        for (std::size_t i = 0; i < size; ++i) {
++            hash ^= bytes[i];
++            hash *= 0x100000001B3ull;
++        }
++    };
++    const auto feed32 = [&](std::uint32_t value) {
++        const std::uint8_t bytes[4] = {static_cast<std::uint8_t>(value), static_cast<std::uint8_t>(value >> 8u),
++                                       static_cast<std::uint8_t>(value >> 16u), static_cast<std::uint8_t>(value >> 24u)};
++        feed(bytes, 4u);
++    };
++    feed(region.data(), region.size());
++    feed32(first);
++    for (const auto &[address, word] : words) {
++        feed32(address);
++        feed32(word);
++    }
++    return hash;
++}
++
++std::filesystem::path code_directory_for(const std::filesystem::path &disc) {
++    if (disc.empty()) return {};
++    std::filesystem::path name = disc.stem();
++    name += ".code";
++    return disc.parent_path() / name;
++}
++
++std::filesystem::path code_directory() { return code_directory_for(state().disc); }
++
++std::filesystem::path variants_library_path() {
++#if defined(_WIN32)
++    return code_directory() / "variants.dll";
++#elif defined(__APPLE__)
++    return code_directory() / "variants.dylib";
++#else
++    return code_directory() / "variants.so";
++#endif
++}
++
++namespace {
++
++// learned.txt's keys, and the variants library's units.
++void load_code(psprecomp::Runtime &) {
++    State &s = state();
++    const std::filesystem::path directory = code_directory();
++    if (directory.empty()) return;
++    std::error_code ec;
++    const std::filesystem::path library = variants_library_path();
++    {
++        std::ifstream learned(directory / "learned.txt", std::ios::binary);
++        std::string line;
++        if (std::getline(learned, line) && line != "# edition " + s.identity) {
++            // Learned on another version of the mod: what it learned, and
++            // what was compiled from that, is no use to this one.
++            learned.close();
++            std::filesystem::remove(directory / "learned.txt", ec);
++            std::filesystem::remove(library, ec);
++            std::cout << "[patched] " << directory.string()
++                      << " held another version's code: it is dropped and learned again" << std::endl;
++        } else {
++            while (std::getline(learned, line))
++                if (line.size() >= 16u && line[0] != '#')
++                    s.learned.insert(std::strtoull(line.substr(0, 16).c_str(), nullptr, 16));
++        }
++    }
++    if (!std::filesystem::is_regular_file(library, ec)) return;
++    std::string error;
++    const auto variants = open_code_variants(library, error);
++    if (!variants) {
++        std::cout << "[patched] the compiled variants in " << library.string() << " cannot be used: " << error << std::endl;
++        return;
++    }
++    if (variants->edition != s.identity) {
++        std::cout << "[patched] " << library.string() << " was compiled for another version of this mod; it is not used"
++                  << std::endl;
++        return;
++    }
++    for (const CodeVariant &variant : variants->variants)
++        s.variants[{variant.region, variant.first, variant.key}] = variant.register_unit;
++    std::cout << "[patched] " << s.variants.size() << " compiled variant" << (s.variants.size() == 1u ? "" : "s")
++              << " of the mod's code from " << library.string() << std::endl;
+ }
+ 
+ void read_release_overlays() {
+@@ -297,33 +503,36 @@ void begin(psprecomp::Runtime &runtime, const Edition &edition, std::uint32_t lo
+     s.code_start = load_base;
+     s.code.resize(code_end - load_base);
+     for (std::uint32_t i = 0; i < s.code.size(); ++i) s.code[i] = runtime.memory().load8(load_base + i);
+-
+     const psprecomp::Elf32Image elf = psprecomp::Elf32Image::from_bytes(edition.executable, "patched executable");
+     (void)elf.load_and_relocate(runtime.memory(), load_base);
+     s.identity = edition.identity;
++    s.disc = edition.disc;
++    // The executable's code: its largest executable section, else all of it
++    // up to the first overlay slot. Its data changes as the game runs.
++    s.main.name = "main";
++    s.main.start = load_base;
++    s.main.end = code_end;
++    std::uint32_t largest = 0u;
++    for (const psprecomp::ElfSection &section : elf.sections()) {
++        if ((section.flags & 4u) == 0u || section.size <= largest || section.address < load_base ||
++            std::uint64_t{section.address} + section.size > code_end)
++            continue;
++        largest = section.size;
++        s.main.start = section.address;
++        s.main.end = section.address + section.size;
++    }
++    s.main.release = s.code.data() + (s.main.start - load_base);
++    load_code(runtime);
+     std::cout << "[patched] playing " << edition.disc.filename().string() << ", " << (edition.ram_bytes >> 20u)
+               << " MiB of memory, identity " << edition.identity << std::endl;
+     // The units the patch changes leave the recompiled code and run under the
+-    // interpreter (compare_code), so it is on for this start, also where the
++    // interpreter (compare_region), so it is on for this start, also where the
+     // build or its layout turns it off (PSPRECOMP_NO_INTERPRETER: a release, a
+     // packaged copy). Off, the first call into a changed unit stops the game.
+     if (!psprecomp::interpreter_fallback_enabled()) {
+         psprecomp::set_interpreter_fallback_enabled(true);
+         std::cout << "[patched] the interpreter is on for this start: it runs the code the patch changes" << std::endl;
+     }
+-    compare_code(runtime, load_base, code_end);
+-    // <prefix>_PATCHED_COMPARE_VBLANK=1, a diagnosis: the code is compared at
+-    // every vblank too, so a patch that writes code with no cache flush shows.
+-    if (portablekit::env("PATCHED_COMPARE_VBLANK") != nullptr) {
+-        kernel().add_vblank_hook([&runtime] {
+-            State &st = state();
+-            g_found_by = "a vblank, with no flush";
+-            compare_code(runtime, st.code_start, st.code_start + static_cast<std::uint32_t>(st.code.size()));
+-            recompare_patched_overlays(runtime, 0u, 0xFFFFFFFFu);
+-            g_found_by = "a cache flush";
+-        });
+-        std::cout << "[patched] the code is compared at every vblank too" << std::endl;
+-    }
+     if (interpret_all_of("main")) {
+         // <prefix>_PATCHED_INTERPRET_RANGE=lo-hi (hex) narrows it to a range.
+         std::uint32_t lo = load_base, hi = code_end;
+@@ -338,24 +547,41 @@ void begin(psprecomp::Runtime &runtime, const Edition &edition, std::uint32_t lo
+         std::cout << "[patched] the executable from " << psprecomp::hex32(lo) << " to " << psprecomp::hex32(hi)
+                   << " runs under the interpreter (" << taken << " addresses)" << std::endl;
+     }
++    compare_region(runtime, s.main, s.main.start, s.main.end);
++    // <prefix>_PATCHED_COMPARE_VBLANK=1, a diagnosis: the code is compared at
++    // every vblank too, so a patch that writes code with no cache flush shows.
++    if (portablekit::env("PATCHED_COMPARE_VBLANK") != nullptr) {
++        kernel().add_vblank_hook([&runtime] {
++            State &st = state();
++            g_found_by = "a vblank, with no flush";
++            compare_region(runtime, st.main, st.main.start, st.main.end);
++            recompare_patched_overlays(runtime, 0u, 0xFFFFFFFFu);
++            g_found_by = "a cache flush";
++        });
++        std::cout << "[patched] the code is compared at every vblank too" << std::endl;
++    }
+ }
+ 
+ bool active() noexcept { return state().active; }
+ 
+ std::string identity() { return state().identity; }
+ 
+-void code_flushed(psprecomp::Runtime &runtime) {
++void code_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size) {
+     State &s = state();
+     if (!s.active) return;
+-    compare_code(runtime, s.code_start, s.code_start + static_cast<std::uint32_t>(s.code.size()));
+-    recompare_patched_overlays(runtime, 0u, 0xFFFFFFFFu);
++    std::uint32_t from = 0u, to = 0xFFFFFFFFu;
++    if (size != 0xFFFFFFFFu) {
++        from = address & 0x1FFFFFFFu;
++        to = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t{from} + size, 0xFFFFFFFFu));
++    }
++    compare_region(runtime, s.main, from, to);
++    recompare_patched_overlays(runtime, from, to);
+ }
+ 
+ void data_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size) {
+     if (!state().active) return;
+-    const std::uint32_t canonical = address & 0x1FFFFFFFu;
+-    compare_code(runtime, canonical, canonical + size);
+-    recompare_patched_overlays(runtime, canonical, canonical + size);
++    static const bool compare = portablekit::env("PATCHED_COMPARE_DCACHE") != nullptr;
++    if (compare) code_flushed(runtime, address, size);
+ }
+ 
+ const std::vector<std::uint8_t> *overlay_baseline(std::uint32_t base, std::uint32_t code_size, std::uint64_t hash) {
+diff --git a/host/patched_edition.hpp b/host/patched_edition.hpp
+index 90569b4..8f5cebd 100644
+--- a/host/patched_edition.hpp
++++ b/host/patched_edition.hpp
+@@ -5,6 +5,7 @@
+ 
+ #include <cstdint>
+ #include <filesystem>
++#include <map>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -60,11 +61,70 @@ void begin(psprecomp::Runtime &runtime, const Edition &edition, std::uint32_t lo
+ // the release. Online play keeps copies apart by it (adhoc_version_tag()).
+ [[nodiscard]] std::string identity();
+ 
+-// The guest flushed a cache: code it wrote over the executable's stops running
+-// recompiled from here on.
+-void code_flushed(psprecomp::Runtime &runtime);
++// The guest invalidated its instruction cache over [address, address + size)
++// (size 0xFFFFFFFF: all of it). A patch takes effect only once the guest has
++// done so, as on a PSP and in an emulator, so this is where the words a patch
++// wrote are looked for; data the game writes never is. Each unit whose words
++// now differ from the release's runs a compiled variant of that patch when
++// there is one, or the interpreter; a unit whose patch is gone runs the
++// release's code again.
++void code_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size);
++// The guest wrote its data cache back. Nothing is compared unless
++// <prefix>_PATCHED_COMPARE_DCACHE=1, as before code was looked for only where
++// the instruction cache is invalidated.
+ void data_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size);
+ 
++// One stretch of recompiled code a patch can change: the executable's code,
++// or a patched overlay in its slot (overlays.cpp). Its words are compared with
++// `release`, the image its recompiled code was made from.
++struct Region {
++    // Names its code in the variants library and the learned list: "main", or
++    // "overlay " and the hash of the release's overlay corpus it runs on.
++    std::string name;
++    std::uint32_t start{};
++    std::uint32_t end{};
++    const std::uint8_t *release{};  // the release's bytes from `start`
++    // The words found differing from the release, by address.
++    std::map<std::uint32_t, std::uint32_t> patches;
++    struct Unit {
++        std::uint32_t first{}, last{};  // the release's unit there
++        enum class Code { Release, Variant, Interpreted } code = Code::Release;
++        std::uint64_t key{};  // the patch its variant was compiled for
++    };
++    std::map<std::uint32_t, Unit> units;  // by first address
++};
++// Compares [from, to) of the region with the release, notes the words a patch
++// changed or put back, and settles each unit they are in.
++void compare_region(psprecomp::Runtime &runtime, Region &region, std::uint32_t from, std::uint32_t to);
++// Every unit back on the release's code, the patch forgotten: before the
++// region's code is swapped out (an overlay replaced in its slot).
++void reset_region(psprecomp::Runtime &runtime, Region &region);
++
++// The key of one unit's patch: FNV-1a 64 over the region's name, the unit's
++// first address and each patched word in address order (address, then word,
++// little-endian). The variants library and the learned list use it; the
++// compile step computes it again from the learned words.
++[[nodiscard]] std::uint64_t patch_key(std::string_view region, std::uint32_t first,
++                                      const std::vector<std::pair<std::uint32_t, std::uint32_t>> &words);
++
++// Where an edition's own compiled code and what it learned are kept: the
++// disc's path with ".code" in place of its extension (a prepared mod's
++// disc-mods/<name>.pkdisc gives disc-mods/<name>.code/). It holds:
++//   learned.txt          the patches seen with no compiled variant, one per
++//                        line after the first: `<key> <region>|<first>
++//                        <address>=<word> ...`
++//                        (hex), where <region> is "main" or "overlay <hash>"
++//   variants.<dll|so>    their compiled code, made from learned.txt by a
++//                        port's compile step (code_variants.hpp)
++[[nodiscard]] std::filesystem::path code_directory();
++// The same for a disc that has not started yet (a port's compile step).
++[[nodiscard]] std::filesystem::path code_directory_for(const std::filesystem::path &disc);
++// learned.txt's first line names the edition it was learned on: "# edition
++// <identity>". Lines of another edition (a newer version of the mod prepared
++// under the same name) are dropped at start, with the variants made from them.
++// The variants library's file name for this platform.
++[[nodiscard]] std::filesystem::path variants_library_path();
++
+ // <prefix>_TRACE_PATCHED=2: logs a changed word of code, and the nearest
+ // function at or below it that a port registered in place of the game's own
+ // and that stays where the unit around it went to the interpreter: a port's
+diff --git a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+index 970d511..3f6f90d 100644
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -129,6 +129,26 @@ public:
+     // registered_function() still answers for what was taken. Returns how many
+     // addresses were taken: 0 when `address` holds no recompiled code.
+     std::uint32_t retire_recompiled_unit(std::uint32_t address);
++    // A unit retire_recompiled_unit() took, given back: its addresses are
++    // registered again, and its entry in the dense table when it had one. For
++    // code compiled from the image the guest holds once a patch has written
++    // its own words: the unit is taken while memory differs from that image
++    // and comes back when it matches. Returns how many addresses came back.
++    std::uint32_t restore_retired_unit(std::uint32_t address);
++    // The first and last address of the retired unit `address` belongs to
++    // (host replacements inside it included); false when it is in none.
++    bool retired_unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const;
++    // The same for the unit `address` is in, registered or retired: the
++    // addresses one generated unit covers. False when no unit covers it.
++    bool unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const;
++    // Another unit's code for the addresses [first, last] of a retired unit
++    // (a patched edition's compiled variant of it): `register_unit` registers
++    // its functions, as a corpus does, except where a host replacement stands.
++    void register_unit_variant(std::uint32_t first, std::uint32_t last, void (*register_unit)(CorpusRuntime &));
++    // Takes the generated code registered in [first, last] out (host
++    // replacements stay), as before a variant is replaced or the release's
++    // own unit comes back.
++    void drop_unit_code(std::uint32_t first, std::uint32_t last);
+     // The same, keeping the registrations under `key` (an overlay's identity)
+     // instead of dropping them, so that restore_functions(key) can put them
+     // back when that overlay is loaded into the window again. Moving them out
+@@ -240,6 +260,14 @@ private:
+     std::unordered_map<std::uint64_t, std::vector<decltype(functions_)::node_type>> parked_functions_;
+     // retire_recompiled_unit(): what was registered at each address it took.
+     std::unordered_map<std::uint32_t, RecompiledFunction> retired_functions_;
++    // The dense-table entries retire_recompiled_unit() cleared, by unit index,
++    // for restore_retired_unit().
++    std::unordered_map<std::size_t, RecompiledFunction> retired_fast_units_;
++    // register_unit_variant(): while set, register_function leaves a host
++    // replacement in [first, last] where it is.
++    bool variant_guard_ = false;
++    std::uint32_t variant_guard_first_ = 0u;
++    std::uint32_t variant_guard_last_ = 0u;
+     // Takes the registrations in [start, end) out of the table and the direct
+     // tables; `keep` receives them, or they are dropped.
+     void take_functions(std::uint32_t start, std::uint32_t end,
+diff --git a/src/runtime.cpp b/src/runtime.cpp
+index 0ccb98b..ad6874b 100644
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -457,6 +457,14 @@ const NidRegistry &Runtime::nids() const noexcept { return nids_; }
+ 
+ void Runtime::register_function(std::uint32_t address, RecompiledFunction function, std::string name) {
+     if (!function) throw Error("Attempted to register a null recompiled function");
++    if (variant_guard_) {
++        // A unit's variant registers its own addresses only, and around the
++        // host replacements standing among them.
++        if (address < variant_guard_first_ || address > variant_guard_last_) return;
++        if (const auto found = functions_.find(address);
++            found != functions_.end() && !found->second.name.starts_with("recomp_unit_"))
++            return;
++    }
+     const bool chainable = name.starts_with("recomp_unit_");
+     const auto [entry, inserted] = functions_.insert_or_assign(address, FunctionEntry{function, std::move(name)});
+     (void)entry;
+@@ -1300,6 +1308,7 @@ std::uint32_t Runtime::retire_recompiled_unit(std::uint32_t address) {
+         if (c >= generated_unit_base_) {
+             const std::size_t index = (c - generated_unit_base_) / generated_unit_span_;
+             if (index < kGeneratedUnitFastCapacity && generated_units_[index] != nullptr) {
++                retired_fast_units_[index] = generated_units_[index];
+                 generated_units_[index] = nullptr;
+                 generated_unit_disabled_[index] = 1u;
+             }
+@@ -1308,6 +1317,117 @@ std::uint32_t Runtime::retire_recompiled_unit(std::uint32_t address) {
+     return taken;
+ }
+ 
++bool Runtime::retired_unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const {
++    address &= ~3u;
++    // A host replacement may stand on the word itself: a neighbour says which
++    // retired unit it stands in.
++    auto found = retired_functions_.find(address);
++    for (std::uint32_t step = 4u; found == retired_functions_.end() && step <= 256u; step += 4u) {
++        found = retired_functions_.find(address + step);
++        if (found == retired_functions_.end()) found = retired_functions_.find(address - step);
++    }
++    if (found == retired_functions_.end()) return false;
++    const RecompiledFunction unit = found->second;
++    // A retired address of this unit, or a host replacement standing inside it.
++    const auto inside = [&](std::uint32_t at) {
++        if (const auto r = retired_functions_.find(at); r != retired_functions_.end()) return r->second == unit;
++        const auto f = functions_.find(at);
++        return f != functions_.end() && !f->second.name.starts_with("recomp_unit_");
++    };
++    first = last = address;
++    while (inside(first - 4u)) first -= 4u;
++    while (inside(last + 4u)) last += 4u;
++    return true;
++}
++
++bool Runtime::unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const {
++    address &= ~3u;
++    // The unit's code at an address: registered, or retired from it.
++    const auto unit_at = [this](std::uint32_t at) -> RecompiledFunction {
++        if (const auto found = functions_.find(at);
++            found != functions_.end() && found->second.name.starts_with("recomp_unit_"))
++            return found->second.function;
++        const auto retired = retired_functions_.find(at);
++        return retired != retired_functions_.end() ? retired->second : nullptr;
++    };
++    RecompiledFunction unit = unit_at(address);
++    // A host replacement may stand on the word itself: its neighbours say which
++    // unit it stands in.
++    for (std::uint32_t step = 4u; unit == nullptr && step <= 256u; step += 4u) {
++        unit = unit_at(address + step);
++        if (unit == nullptr) unit = unit_at(address - step);
++    }
++    if (unit == nullptr) return false;
++    const auto inside = [&](std::uint32_t at) {
++        if (const RecompiledFunction here = unit_at(at); here != nullptr) return here == unit;
++        const auto found = functions_.find(at);
++        return found != functions_.end() && !found->second.name.starts_with("recomp_unit_");
++    };
++    first = last = address;
++    while (inside(first - 4u)) first -= 4u;
++    while (inside(last + 4u)) last += 4u;
++    return true;
++}
++
++void Runtime::register_unit_variant(std::uint32_t first, std::uint32_t last,
++                                    void (*register_unit)(CorpusRuntime &)) {
++    if (register_unit == nullptr) return;
++    variant_guard_ = true;
++    variant_guard_first_ = first;
++    variant_guard_last_ = last;
++    try {
++        register_unit(*this);
++    } catch (...) {
++        variant_guard_ = false;
++        throw;
++    }
++    variant_guard_ = false;
++}
++
++void Runtime::drop_unit_code(std::uint32_t first, std::uint32_t last) {
++    for (std::uint32_t at = first & ~3u; at <= last; at += 4u) {
++        const auto found = functions_.find(at);
++        if (found == functions_.end() || !found->second.name.starts_with("recomp_unit_")) continue;
++        functions_.erase(found);
++        const std::uint32_t c = memory_.canonical(at);
++        if (c >= direct_base_) {
++            const std::size_t index = static_cast<std::size_t>(c - direct_base_) / 4u;
++            if (index < direct_functions_.size()) {
++                direct_functions_[index] = nullptr;
++                direct_chainable_[index] = nullptr;
++            }
++        }
++    }
++}
++
++std::uint32_t Runtime::restore_retired_unit(std::uint32_t address) {
++    std::uint32_t first = 0u, last = 0u;
++    if (!retired_unit_range(address, first, last)) return 0u;
++    RecompiledFunction unit = nullptr;
++    for (std::uint32_t at = first; at <= last && unit == nullptr; at += 4u)
++        if (const auto found = retired_functions_.find(at); found != retired_functions_.end()) unit = found->second;
++    std::uint32_t restored = 0u;
++    for (std::uint32_t at = first; at <= last; at += 4u) {
++        const auto found = retired_functions_.find(at);
++        if (found == retired_functions_.end() || found->second != unit) continue;
++        retired_functions_.erase(found);
++        register_function(at, unit, "recomp_unit_restored");
++        ++restored;
++    }
++    if (generated_unit_layout_valid_ && generated_unit_span_ != 0u) {
++        const std::uint32_t c = memory_.canonical(first);
++        if (c >= generated_unit_base_) {
++            const std::size_t index = (c - generated_unit_base_) / generated_unit_span_;
++            if (const auto fast = retired_fast_units_.find(index); fast != retired_fast_units_.end()) {
++                generated_units_[index] = fast->second;
++                generated_unit_disabled_[index] = 0u;
++                retired_fast_units_.erase(fast);
++            }
++        }
++    }
++    return restored;
++}
++
+ void Runtime::take_functions(std::uint32_t start, std::uint32_t end,
+                              std::vector<decltype(functions_)::node_type> *keep) {
+     // Another image comes to these addresses: what was retired there is gone.
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index abfa302..462bf13 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -163,6 +163,46 @@ static void test_parked_functions() {
+             "The second overlay's parked registration did not come back");
+ }
+ 
++// A patched edition's unit variants (host/patched_edition.hpp): a unit retired
++// for the interpreter takes a variant's code around a host replacement and
++// only over its own addresses, drops it, and gets its own code back.
++static void variant_unit_code(psprecomp::CorpusRuntime &, psprecomp::AllegrexContext &) {}
++static void neighbour_unit_code(psprecomp::CorpusRuntime &, psprecomp::AllegrexContext &) {}
++static void register_test_variant(psprecomp::CorpusRuntime &runtime) {
++    // As a generated unit's registration: every address of its window, and one
++    // past it that the guard must refuse.
++    for (std::uint32_t address = 0x08804000u; address <= 0x08804040u; address += 4u)
++        runtime.register_function(address, &variant_unit_code, "recomp_unit_var_test_unit_0000");
++}
++static void test_unit_variants() {
++    psprecomp::Runtime runtime;
++    for (std::uint32_t address = 0x08804000u; address < 0x08804040u; address += 4u)
++        runtime.register_function(address, &chained_same_context, "recomp_unit_0000");
++    for (std::uint32_t address = 0x08804040u; address < 0x08804080u; address += 4u)
++        runtime.register_function(address, &neighbour_unit_code, "recomp_unit_0001");
++    runtime.register_function(0x08804010u, &chained_switch_context, "host_override");
++    std::uint32_t first = 0u, last = 0u;
++    require(runtime.unit_range(0x08804020u, first, last) && first == 0x08804000u && last == 0x0880403Cu,
++            "unit_range did not find the unit's own addresses");
++    require(runtime.unit_range(0x08804010u, first, last) && first == 0x08804000u && last == 0x0880403Cu,
++            "unit_range from a host replacement did not find the unit around it");
++    require(runtime.retire_recompiled_unit(0x08804000u) == 15u && !runtime.has_function(0x08804020u) &&
++                runtime.registered_function(0x08804010u) == &chained_switch_context,
++            "Retiring the unit took the host replacement or left its code");
++    runtime.register_unit_variant(first, last, &register_test_variant);
++    require(runtime.registered_function(0x08804020u) == &variant_unit_code &&
++                runtime.registered_function(0x08804010u) == &chained_switch_context &&
++                runtime.registered_function(0x08804040u) == &neighbour_unit_code,
++            "A variant replaced a host function or registered past its unit");
++    runtime.drop_unit_code(first, last);
++    require(!runtime.has_function(0x08804020u) && runtime.registered_function(0x08804010u) == &chained_switch_context,
++            "drop_unit_code left the variant or took the host replacement");
++    require(runtime.restore_retired_unit(0x08804010u) == 15u &&
++                runtime.registered_function(0x08804020u) == &chained_same_context &&
++                runtime.registered_function(0x08804010u) == &chained_switch_context,
++            "The retired unit's own code did not come back around the host replacement");
++}
++
+ // Direct-chain regression: the compile-time direct chain once guarded only the
+ // scheduler boundary that actually performed a switch. An outer native direct
+ // chain could therefore return true after a descendant had already changed the
+@@ -1352,6 +1392,7 @@ int main() {
+         test_import_return_context_guard();
+         test_chained_call_context_guard();
+         test_parked_functions();
++        test_unit_variants();
+         test_nested_direct_chain_context_guard();
+         test_interpreter_delay_slots_and_branch_likely();
+         test_interpreter_unaligned_word_access();
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index 9a0d74e..efc1690 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -945,6 +945,9 @@ std::string branch_condition(const psprecomp::DecodedInstruction &d) {
+ // overlay corpus passes its own prefix, which names both its registration entry
+ // point and its units, so corpora stay distinguishable in one process.
+ std::string g_symbol_prefix = "recomp";
++// --only: write only the units holding these addresses (a patched edition's
++// variants of a few units); the whole image is still analysed.
++std::set<std::uint32_t> g_only_addresses;
+ 
+ // Functions whose fixed calls always leave through the runtime's lookup
+ // (--dispatch-call). A call to a function in the same unit is otherwise a
+@@ -1736,6 +1739,11 @@ int generate_auto(const std::filesystem::path &elf_path,
+         const std::string suffix_text = suffix.str();
+         const auto path = output_dir / ("generated_unit_" + suffix_text + ".cpp");
+         expected_cpp.insert(path.filename());
++        if (!g_only_addresses.empty()) {
++            const std::uint32_t unit_start = executable_base + unit.bucket * unit_span_bytes;
++            const auto wanted = g_only_addresses.lower_bound(unit_start);
++            if (wanted == g_only_addresses.end() || *wanted >= unit_start + unit_span_bytes) continue;
++        }
+ 
+         const GeneratedFunctionInput generated_unit{
+             generated_unit_cpp_name(unit.bucket),
+@@ -1869,6 +1877,16 @@ int main(int argc, char **argv) {
+                     g_symbol_prefix = argv[++i];
+                     continue;
+                 }
++                // Only the units holding these addresses (comma-separated).
++                if (option == "--only" && i + 1 < argc) {
++                    const std::string list(argv[++i]);
++                    for (std::size_t at = 0; at < list.size();) {
++                        const std::size_t comma = std::min(list.find(',', at), list.size());
++                        g_only_addresses.insert(static_cast<std::uint32_t>(std::stoul(list.substr(at, comma - at), nullptr, 0)));
++                        at = comma + 1u;
++                    }
++                    continue;
++                }
+                 // Code outside the executable sections, as START-END (end
+                 // exclusive), for an executable whose linker put code in data.
+                 if (option == "--code" && i + 1 < argc) {
+@@ -1895,7 +1913,7 @@ int main(int argc, char **argv) {
+                 : 0x4000u;
+             if (positional.size() > 2u) {
+                 std::cerr << "Usage: psp_recomp <ELF> --auto <generated_dir> [load_base_hex] [unit_span_bytes]"
+-                          << " [--prefix <symbol_prefix>] [--code START-END ...]\n";
++                          << " [--prefix <symbol_prefix>] [--only ADDRESS,...] [--code START-END ...]\n";
+                 return 2;
+             }
+             if (unit_span == 0u || (unit_span & 3u) != 0u) throw psprecomp::Error("unit_span_bytes must be non-zero and 4-byte aligned");
+@@ -1905,7 +1923,7 @@ int main(int argc, char **argv) {
+         std::cerr << "Usage:\n"
+                   << "  psp_recomp <ELF> <functions.csv> <generated_manifest.cpp>\n"
+                   << "  psp_recomp <ELF> --auto <generated_dir> [load_base_hex] [unit_span_bytes]"
+-                  << " [--prefix <symbol_prefix>] [--code START-END ...]\n";
++                  << " [--prefix <symbol_prefix>] [--only ADDRESS,...] [--code START-END ...]\n";
+         return 2;
+     } catch (const std::exception &e) {
+         std::cerr << "psp_recomp error: " << e.what() << "\n";
+-- 
+2.53.0.windows.1
+
