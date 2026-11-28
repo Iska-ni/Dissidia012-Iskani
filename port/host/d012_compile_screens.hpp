@@ -40,7 +40,9 @@ struct Result {
 // the next start. `compile` returns the compile's code (0: done) and may first
 // show steps of its own with ui->progress (ui is null without screens). An
 // exception from it fails with its text. The screen stays on throughout.
+// `stage` is the heading under the title while it runs.
 Result run(portablekit::install::InstallerUi *given, const std::string &title,
-           const std::function<int(portablekit::install::InstallerUi *ui, const Hooks &hooks)> &compile);
+           const std::function<int(portablekit::install::InstallerUi *ui, const Hooks &hooks)> &compile,
+           const std::string &stage = "Compiling the game's code");
 
 } // namespace d012::compile_screens

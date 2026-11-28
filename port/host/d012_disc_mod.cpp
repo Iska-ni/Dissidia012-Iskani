@@ -330,8 +330,8 @@ void system_rows() {
 
     ui::RowOptions choose_row;
     choose_row.description = "A mod that patches the game's disc, such as Emendatus: its patch (.xdelta) or a disc "
-                             "image already patched (.iso). Only the code the mod changed runs differently; nothing "
-                             "is compiled.";
+                             "image already patched (.iso). The code the mod changes runs slower until the next start "
+                             "compiles it.";
 #if defined(PORTABLEKIT_ANDROID_APP)
     choose_row.disabled = true;
     choose_row.note = "Not on Android yet";
