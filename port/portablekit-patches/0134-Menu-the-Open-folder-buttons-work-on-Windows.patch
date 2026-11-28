@@ -1,0 +1,200 @@
+From af75e93be24690e2c7bd476a6375b8f9114ce376 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 22:18:23 +1030
+Subject: [PATCH] Menu: the Open folder buttons work on Windows
+
+Every "Open the ... folder" button (data, saves, backups, the backup
+just made, fonts, textures) gave SDL_OpenURL a file:// URL in which the
+whole path was percent-encoded, so on Windows it read
+file://C%3A%5CUsers%5C... and ShellExecuteW found nothing; each press
+logged "cannot open ...: Couldn't open given URL." and no window came.
+A well-formed file:///C:/... URL fails there too for a folder whose
+name has a letter outside ASCII. On Windows open_folder() now gives
+SDL_OpenURL the folder's own path, which Explorer opens; elsewhere it
+still sends the file:// URL.
+
+The data and fonts buttons now call open_folder() as the others did,
+and their own copies of file_url() are gone. The data button opens the
+folder user_data_directory() returns, not its error text when there is
+none.
+
+Checked on Windows 11 with Dissidia 012 (clang build): Open the data
+folder, Open the saves folder and Open the backups folder each open
+Explorer on their folder; the same presses in the build before this
+open nothing. The fonts and textures buttons were not pressed; they use
+the same function. Linux: the three files compile with g++ 13, not run.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/ui/font_menu.cpp   | 30 +++---------------------------
+ host/ui/menu.cpp        | 29 +++++------------------------
+ host/ui/save_screen.cpp | 11 +++++++++++
+ 3 files changed, 19 insertions(+), 51 deletions(-)
+
+diff --git a/host/ui/font_menu.cpp b/host/ui/font_menu.cpp
+index 376f341..fa390f4 100644
+--- a/host/ui/font_menu.cpp
++++ b/host/ui/font_menu.cpp
+@@ -3,6 +3,7 @@
+ #include "../profile.hpp"
+ 
+ #include "ui/layer.hpp"
++#include "ui/save_screen.hpp"
+ #include "ui/widgets.hpp"
+ 
+ #include "fonts/game_font.hpp"
+@@ -14,15 +15,9 @@
+ #include "imgui.h"
+ #include "imgui_internal.h"
+ 
+-#include <SDL3/SDL.h>
+-
+ #include <algorithm>
+-#include <cctype>
+ #include <cmath>
+-#include <cstdio>
+ #include <cstring>
+-#include <filesystem>
+-#include <iostream>
+ #include <string>
+ #include <vector>
+ 
+@@ -71,20 +66,6 @@ RowOptions options_for(const char *key, std::string description) {
+     return options;
+ }
+ 
+-std::string file_url(const std::string &path) {
+-    std::string url = "file://";
+-    for (const unsigned char c : path) {
+-        if (std::isalnum(c) != 0 || c == '/' || c == '-' || c == '_' || c == '.' || c == '~') {
+-            url += static_cast<char>(c);
+-        } else {
+-            char escaped[4];
+-            std::snprintf(escaped, sizeof(escaped), "%%%02X", c);
+-            url += escaped;
+-        }
+-    }
+-    return url;
+-}
+-
+ void apply(const std::string &value) {
+     settings::Settings &s = settings::current();
+     s.font = value;
+@@ -260,13 +241,8 @@ void font_rows() {
+     if (preview_in_rows) draw_preview();
+     if (button_row("Open the fonts folder",
+                    {false, {}, "Fonts put in this folder (.ttf, .otf, .ttc) are listed first under Font: " +
+-                                   fonts::user_font_folder()})) {
+-        const std::string folder = fonts::user_font_folder();
+-        std::error_code ec;
+-        std::filesystem::create_directories(install::path_from_utf8(folder), ec);
+-        if (!SDL_OpenURL(file_url(folder).c_str()))
+-            std::cout << "[menu] cannot open " << folder << ": " << SDL_GetError() << "\n";
+-    }
++                                   fonts::user_font_folder()}))
++        open_folder(install::path_from_utf8(fonts::user_font_folder()));
+ }
+ 
+ bool font_list(bool back) {
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index 9ce4019..b86f684 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -184,21 +184,6 @@ void device_row(const char *label, const char *key, input::PlayerDevice &device,
+     }
+ }
+ 
+-// Percent-encodes a path for a file:// URL.
+-std::string file_url(const std::string &path) {
+-    std::string url = "file://";
+-    for (const unsigned char c : path) {
+-        if (std::isalnum(c) != 0 || c == '/' || c == '-' || c == '_' || c == '.' || c == '~') {
+-            url += static_cast<char>(c);
+-        } else {
+-            char escaped[4];
+-            std::snprintf(escaped, sizeof(escaped), "%%%02X", c);
+-            url += escaped;
+-        }
+-    }
+-    return url;
+-}
+-
+ float gain(const settings::Settings &s) { return s.mute ? 0.0f : static_cast<float>(s.volume) / 100.0f; }
+ 
+ // request_menu_close(): the menu closes at its next frame, as Resume closes it.
+@@ -1984,12 +1969,6 @@ void Menu::system() {
+         }
+         return;
+     }
+-    std::string data_dir;
+-    try {
+-        data_dir = install::path_to_utf8(install::user_data_directory());
+-    } catch (const std::exception &e) {
+-        data_dir = e.what();
+-    }
+     section("Game");
+     if (button_row("Resume", {false, {}, "Back to the game."})) close_ = true;
+     settings::Settings &s = settings::current();
+@@ -2011,7 +1990,6 @@ void Menu::system() {
+ #if defined(PORTABLEKIT_ANDROID_APP)
+     // An Android app's data folder is out of the file manager's reach; its
+     // log goes where the player picks instead, to send with a report.
+-    (void)data_dir;
+     const std::string project = portablekit::game().project_name;
+     const std::string log_name = std::string(portablekit::game().app_name) + ".log";
+     const std::string previous_log_name = std::string(portablekit::game().app_name) + "-previous.log";
+@@ -2038,8 +2016,11 @@ void Menu::system() {
+     if (!saved_log_path().empty()) info_row("Log", saved_log_path());
+ #else
+     if (button_row("Open the data folder", {false, {}, std::string("Show ") + portablekit::game().project_name + "'s data folder in the file manager."})) {
+-        if (!SDL_OpenURL(file_url(data_dir).c_str()))
+-            std::cout << "[menu] cannot open " << data_dir << ": " << SDL_GetError() << "\n";
++        try {
++            open_folder(install::user_data_directory());
++        } catch (const std::exception &e) {
++            std::cout << "[menu] cannot open the data folder: " << e.what() << "\n";
++        }
+     }
+ #endif
+     if (button_row("Set up game data again…",
+diff --git a/host/ui/save_screen.cpp b/host/ui/save_screen.cpp
+index d0590c0..886b6e2 100644
+--- a/host/ui/save_screen.cpp
++++ b/host/ui/save_screen.cpp
+@@ -97,6 +97,7 @@ fs::path backups_directory() {
+     }
+ }
+ 
++#if !defined(_WIN32)
+ // Percent-encodes a path for a file:// URL.
+ std::string file_url(const std::string &path) {
+     std::string url = "file://";
+@@ -111,6 +112,7 @@ std::string file_url(const std::string &path) {
+     }
+     return url;
+ }
++#endif
+ 
+ // The Flatpak reads the player's folders but writes only to its own data
+ // directory and to Downloads, so an export or a backup elsewhere fails there.
+@@ -582,8 +584,17 @@ void backed_up_screen(bool back) {
+ bool open_folder(const fs::path &folder) {
+     std::error_code ec;
+     fs::create_directories(folder, ec);
++#if defined(_WIN32)
++    // SDL_OpenURL gives its text to ShellExecuteW, which shows a folder's own
++    // path in Explorer. A file:// URL fails there: one made from a Windows
++    // path finds nothing, and neither does a well-formed file:///C:/ URL to a
++    // folder whose name has a letter outside ASCII.
++    const std::string path = utf8(fs::path(folder).make_preferred());
++    if (SDL_OpenURL(path.c_str())) return true;
++#else
+     const std::string path = utf8(folder);
+     if (SDL_OpenURL(file_url(path).c_str())) return true;
++#endif
+     std::cout << "[menu] cannot open " << path << ": " << SDL_GetError() << "\n";
+     return false;
+ }
+-- 
+2.53.0.windows.1
+
