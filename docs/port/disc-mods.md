@@ -2,8 +2,9 @@
 
 Prototype of 19-21 November 2026. A disc mod is a patch to the game's disc, such as [Emendatus](#emendatus), which
 the community distributes as an xdelta patch for PPSSPP. The port takes the patch as it is: it applies it once to the
-player's own disc image, keeps only what it changes, and plays that on its own compiled code. Nothing is recompiled,
-no second disc image is made, and the mod is switched on and off with a restart.
+player's own disc image, keeps only what it changes, and plays that on its own compiled code. The game's code is not
+recompiled: only the parts the mod changes are compiled, at the start after they are first played (11 below). No
+second disc image is made, and the mod is switched on and off with a restart.
 
 Conventions as in the other port notes: "V:" verified (by a run, a trace or a capture), "I:" inference.
 
