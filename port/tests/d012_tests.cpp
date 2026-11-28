@@ -63,6 +63,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <memory>
 #include <span>
 #include <sstream>
@@ -1741,18 +1742,27 @@ void test_online_rules() {
 }
 
 // Two copies with rollback played out in time alone: each runs its frames to
-// its own clock without waiting, sends its input for `delay` frames on, and
-// holds itself back as FrameBalance says. What it returns: how far apart the
-// copies ran each frame, in ms.
+// its own clock, waiting only `window` frames past the other's latest input,
+// sends its input for `delay` frames on, and holds itself back as FrameBalance
+// says. What it returns: how far apart the copies ran each frame, in ms.
 struct BalanceRun {
     int frames = 3000;
     int one_way_us = 60000;
     int stall_at = -1;      // copy 1 stops for `stall_us` on this frame
     int stall_us = 0;
+    int stall0_at = -1;     // copy 0 stops for `stall0_us` on this frame
+    int stall0_us = 0;
     int frame_us_0 = 33367;
-    int frame_us_1 = 33367;
+    int frame_us_1 = 33367;  // copy 1's frames below `slow_until` (-1: all); 33367 after
+    int slow_until = -1;
+    std::uint64_t window = 0;  // the rollback window; 0: never waits
     bool balance = true;
+    bool following = true;  // FrameBalance::set_following
     long long most_hold_us = 0;  // the most either was held on one frame
+    long long last_hold_us = 0;  // copy 0's on its last frame
+    int waits = 0;               // copy 0's waits at the window's edge
+    int late = 0;                // copy 0's frames run before the other's input came (guessed)
+    double seconds_900_1800 = 0.0;  // how long copy 0's frames 900 to 1800 took
 };
 
 std::vector<double> play_balance(BalanceRun &run) {
@@ -1767,6 +1777,8 @@ std::vector<double> play_balance(BalanceRun &run) {
     struct Copy {
         FrameBalance balance;
         std::map<std::uint64_t, Clock::time_point> ran, came;
+        std::set<std::uint64_t> got;  // the other's frames received
+        std::uint64_t their_count = delay;  // the other's frames held: all below this one
         std::vector<Packet> coming;
         long long next = 0;
         std::uint64_t frame = 0;
@@ -1774,32 +1786,55 @@ std::vector<double> play_balance(BalanceRun &run) {
     } copies[2];
     const auto when = [](long long us) { return Clock::time_point{} + std::chrono::microseconds(us); };
     const std::uint64_t last = static_cast<std::uint64_t>(run.frames);
+    for (Copy &c : copies) c.balance.set_following(run.following);
+    run.most_hold_us = run.last_hold_us = 0;  // a run copied from another keeps none of its results
+    run.waits = run.late = 0;
     while (copies[0].frame < last || copies[1].frame < last) {
         const int me = copies[1].frame >= last || (copies[0].frame < last && copies[0].next <= copies[1].next) ? 0 : 1;
         Copy &c = copies[me];
         Copy &other = copies[1 - me];
         const long long now = c.next;
+        if (run.window != 0u && c.frame >= delay && c.frame >= c.their_count + run.window && other.frame < last) {
+            // At the window's edge: wait for the other's next input.
+            long long due = other.next + run.one_way_us;
+            for (const Packet &p : c.coming) due = std::min(due, p.at);
+            if (due > now) {
+                if (me == 0) ++run.waits;
+                c.next = due;
+                continue;
+            }
+        }
         for (auto it = c.coming.begin(); it != c.coming.end();) {
             if (it->at > now) {
                 ++it;
                 continue;
             }
             c.came.emplace(it->frame, when(it->at));
+            c.got.insert(it->frame);
             c.balance.hear(it->slack);
             it = c.coming.erase(it);
         }
-        if (c.frame >= delay) c.ran[c.frame] = when(now);
+        while (c.got.count(c.their_count) != 0u) c.got.erase(c.their_count++);
+        if (c.frame >= delay) {
+            c.ran[c.frame] = when(now);
+            if (me == 0 && c.came.count(c.frame) == 0u) ++run.late;
+        }
         const auto slacks = d012::net::take_slacks(c.ran, c.came, c.frame);
         for (const auto slack : slacks) c.balance.note(slack);
         long long hold = 0;
-        if (run.balance && !slacks.empty()) hold = c.balance.hold().count();
+        if (run.balance && !slacks.empty()) hold = c.balance.take_hold().count();
         run.most_hold_us = std::max(run.most_hold_us, hold);
+        if (me == 0) run.last_hold_us = hold;
         other.coming.push_back({now + run.one_way_us, c.frame + delay, c.balance.sent_slack()});
         c.times.push_back(now);
-        c.next = now + (me == 0 ? run.frame_us_0 : run.frame_us_1) + hold;
+        const bool slow = run.slow_until < 0 || static_cast<int>(c.frame) < run.slow_until;
+        c.next = now + (me == 0 ? run.frame_us_0 : slow ? run.frame_us_1 : 33367) + hold;
         if (me == 1 && static_cast<int>(c.frame) == run.stall_at) c.next += run.stall_us;
+        if (me == 0 && static_cast<int>(c.frame) == run.stall0_at) c.next += run.stall0_us;
         ++c.frame;
     }
+    if (copies[0].times.size() > 1800u)
+        run.seconds_900_1800 = static_cast<double>(copies[0].times[1800] - copies[0].times[900]) / 1e6;
     std::vector<double> apart;
     for (std::size_t i = 0; i < copies[0].times.size(); ++i)
         apart.push_back(static_cast<double>(std::llabs(copies[0].times[i] - copies[1].times[i])) / 1000.0);
@@ -1823,7 +1858,8 @@ void test_frame_balance() {
     expect(ran.size() == 1u && ran.count(7u) == 1u, "frame balance: a frame without its input stays open");
     expect(came.size() == 1u && came.count(9u) == 1u, "frame balance: an input for a frame to come stays");
 
-    // The hold: nothing until both are known, nothing behind, at most the cap.
+    // The hold: nothing until both are known, nothing behind, a share of how
+    // far ahead.
     FrameBalance balance;
     balance.hear(40);
     for (std::size_t i = 0; i + 1u < FrameBalance::kFrames; ++i) balance.note(milliseconds(-60));
@@ -1831,23 +1867,39 @@ void test_frame_balance() {
            "frame balance: no hold before the slack is known");
     balance.note(milliseconds(-60));
     expect(balance.known() && balance.sent_slack() == -60, "frame balance: late inputs make a slack below 0");
-    expect(balance.hold() == FrameBalance::kMostHold, "frame balance: far ahead, the most hold");
+    expect(balance.hold() == std::chrono::microseconds(1562), "frame balance: 50 ms ahead, a thirty-second of it");
     balance.hear(-60);
     expect(balance.hold().count() == 0, "frame balance: level, no hold");
     balance.hear(-80);
     expect(balance.hold().count() == 0, "frame balance: behind, no hold");
     balance.hear(-56);
     expect(balance.hold() == std::chrono::microseconds(62), "frame balance: a sixty-fourth of the difference");
+    balance.hear(40);
+    balance.set_following(false);
+    expect(balance.take_hold() == FrameBalance::kMostShare && balance.follow() == 0.0,
+           "frame balance: without the follow, as before it: at most 1 ms");
+
+    // The follow: learned while ahead, unlearned while behind, never past the most.
+    FrameBalance follow;
+    for (std::size_t i = 0; i < FrameBalance::kFrames; ++i) follow.note(milliseconds(-100));
+    follow.hear(100);
+    for (int i = 0; i < 4096; ++i) (void)follow.take_hold();
+    expect(follow.follow() > 20.0 && follow.take_hold() == FrameBalance::kMostHold,
+           "frame balance: 100 ms ahead for long, the follow grows to the most");
+    follow.hear(-300);
+    for (int i = 0; i < 4096 && follow.follow() > 0.0; ++i) (void)follow.take_hold();
+    expect(follow.follow() == 0.0 && follow.take_hold().count() == 0, "frame balance: behind, the follow goes back to 0");
 
     // A stall of 130 ms on one copy, at a 120 ms round trip with every input
-    // late: the copies come level again, as they do not without the hold.
+    // late: the copies come level again, as they do not without the hold, and a
+    // one-off stall never holds a frame back more than a few ms.
     BalanceRun stall;
     stall.stall_at = 300;
     stall.stall_us = 130000;
     const std::vector<double> apart = play_balance(stall);
     expect(apart[299] < 3.0 && apart[305] > 120.0, "frame balance: the stall puts the copies 130 ms apart");
     expect(apart[900] < 6.0 && apart[2999] < 6.0, "frame balance: level again within 20 s of a stall");
-    expect(stall.most_hold_us <= FrameBalance::kMostHold.count(), "frame balance: never more than the most hold");
+    expect(stall.most_hold_us <= 6000, "frame balance: a one-off stall, no frame held back more than 6 ms");
     BalanceRun without = stall;
     without.balance = false;
     expect(play_balance(without)[2999] > 120.0, "frame balance: without the hold the stall stays");
@@ -1861,6 +1913,50 @@ void test_frame_balance() {
     BalanceRun distant = stall;
     distant.one_way_us = 150000;
     expect(play_balance(distant)[2999] < 6.0, "frame balance: level again at a 300 ms round trip");
+
+    // A copy 15% slow on every frame (a slower machine), with rollback's window
+    // of 7 frames and a 4 ms round trip, as the Steam Deck against a slow PC copy
+    // on 27 November 2026: the faster copy follows its pace within 20 s and
+    // waits no more (the two about 10 ms apart, well inside a frame of delay).
+    // With the old 1 ms hold it ran ahead, waited at the window's edge on
+    // almost every frame and guessed nearly all of them.
+    BalanceRun slow;
+    slow.frames = 6000;
+    slow.one_way_us = 2000;
+    slow.frame_us_1 = 38372;
+    slow.window = 7u;
+    const std::vector<double> followed = play_balance(slow);
+    expect(followed[600] < 15.0 && followed[5999] < 15.0, "frame balance: a copy 15% slow is followed within 20 s");
+    expect(slow.waits == 0 && slow.late < 400, "frame balance: following it, no waits and few guesses");
+    expect(slow.last_hold_us > 4000 && slow.last_hold_us < 6000,
+           "frame balance: following it, about the 5 ms it lacks each frame");
+    BalanceRun unfollowed = slow;
+    unfollowed.following = false;
+    play_balance(unfollowed);
+    expect(unfollowed.waits > 3000 && unfollowed.late > 5000 && unfollowed.most_hold_us <= 1000,
+           "frame balance: without the follow (the old 1 ms hold), waits and guesses");
+    BalanceRun slow_far = slow;
+    slow_far.one_way_us = 150000;
+    expect(play_balance(slow_far)[5999] < 15.0 && slow_far.waits < 50, "frame balance: followed at a 300 ms round trip");
+    // A hitch on each copy as the battle starts (one loads a moment longer,
+    // then the other), as two copies of the game on one PC showed on 28
+    // November 2026: both may learn a little follow, and level again they must
+    // forget it within 30 s, or each holds the other back for a minute.
+    BalanceRun hitches;
+    hitches.frames = 3000;
+    hitches.one_way_us = 2000;
+    hitches.window = 7u;
+    hitches.stall_at = 20;
+    hitches.stall_us = 300000;
+    hitches.stall0_at = 60;
+    hitches.stall0_us = 300000;
+    play_balance(hitches);
+    expect(hitches.seconds_900_1800 < 30.15, "frame balance: after hitches at the start, full speed within 30 s");
+    // Slow for 10 s, then at full speed again: the follow is unlearned.
+    BalanceRun slow_while = slow;
+    slow_while.slow_until = 600;
+    expect(play_balance(slow_while)[5999] < 6.0 && slow_while.last_hold_us < 500,
+           "frame balance: a copy slow for a while, then followed no more");
 }
 
 // The package index and the plan for serving mod files in place of entries

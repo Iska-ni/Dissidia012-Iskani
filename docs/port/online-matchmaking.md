@@ -765,7 +765,8 @@ Whether this is what players felt on release day is inferred (I): no player's lo
 
 **The change.** `port/host/d012_frame_balance.hpp` holds the balance. With rollback each input counts when it comes,
 as the time its frame ran less the time it came (`take_slacks`), below 0 when it came late. The copy ahead holds its
-frames back as in the lockstep, at most 1 ms a frame. The packets are the same. The link's report every 900 frames
+frames back as in the lockstep, at most 1 ms a frame (since 27 November 2026 more when the other copy is slower;
+[netcode review](netcode-review.md), 4.0). The packets are the same. The link's report every 900 frames
 (waits, both slacks, time held back, round trip) now runs with rollback too.
 
 **Tested (V).** Two PC copies, Windows clang build, scripted moves, a press about every 1.4 s from each. `D012_NET_SIM`

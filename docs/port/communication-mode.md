@@ -624,6 +624,8 @@ waited on almost every frame. The auto delay paid for that with a frame (section
 - `D012_NO_NET_BALANCE=1` turns it off (and puts the frame back into the auto delay).
 - With rollback a frame does not wait for its input, so each input counts when it comes, below 0 when it came late
   ([online matchmaking](online-matchmaking.md), section 18).
+- Since 27 November 2026 the 1 ms cap is gone: the copy ahead also learns how much a frame it must hold to keep a
+  slower copy's pace, and holds up to 25 ms a frame ([netcode review](netcode-review.md), 4.0).
 
 **Results (V).** Two copies on this PC through the Online Lobby with the routes of section 12 (random busy input
 from both players), the battle link through `D012_NET_SIM`. Per 900 frames (30 s at full speed):

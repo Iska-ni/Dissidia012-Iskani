@@ -72,6 +72,10 @@
 // D012_NET_DIRECT_CUT=SECONDS, another: that long into a battle, this copy
 // stops sending and taking anything on the direct path, as a router that
 // dropped it would.
+// D012_NET_SLOW=MS, another: each battle frame of this copy comes MS later, as
+// on a machine too slow to keep 30 frames a second (5 makes it about 13% slow),
+// so that the other copy's following it can be tried on one PC
+// (d012_frame_balance.hpp).
 //
 // MIT licence; see port/README.md.
 
@@ -200,7 +204,8 @@ constexpr auto kWatchFirst = std::chrono::seconds(40);
 // with each other: more than kWatchDrift frames short all through the last
 // kWatchDriftLook frames or more (not a gap in the path, which the buffer is
 // for), each frame is held back kWatchHold, as little as the fighters' own
-// hold (FrameBalance::kMostHold). The
+// hold was before they could follow a slower copy (FrameBalance's follow; a
+// watcher of a battle slowed that way still waits for its frames). The
 // game's sound is timed by its frames, and a larger change would break it up.
 // A frame that has not come waits until the whole buffer is in again. Such a
 // wait the path caused (not the fighters' own) makes the buffer as many
@@ -1302,6 +1307,9 @@ bool connect(Link &l, bool host, const sockaddr_in &address, const std::string &
     l.answers = answers;
     l.player1 = host;
     l.balance = std::getenv("D012_NO_NET_BALANCE") == nullptr;
+    // D012_NET_NO_FOLLOW=1: a slower copy is not followed, as before 27
+    // November 2026 (d012_frame_balance.hpp).
+    l.frames.set_following(std::getenv("D012_NET_NO_FOLLOW") == nullptr);
     sockaddr_in bound{};
     bound.sin_family = AF_INET;
     if (relayed) {
@@ -1450,7 +1458,7 @@ bool connect(Link &l, bool host, const sockaddr_in &address, const std::string &
 // This frame's share of what puts the two copies' frames level: once a frame.
 void hold_frames(Link &l) {
     if (!l.balance) return;
-    const std::chrono::microseconds hold = l.frames.hold();
+    const std::chrono::microseconds hold = l.frames.take_hold();
     if (hold.count() <= 0) return;
     portablekit::hle_extension::hold_back(hold);
     l.held += hold;
@@ -1471,6 +1479,12 @@ void report_frames(Link &l, std::uint64_t frame) {
         std::cout << "; slack " << static_cast<int>(l.frames.slack()) << " ms here, "
                   << (l.frames.their_slack() == kNoSlack ? std::string("?") : std::to_string(l.frames.their_slack()))
                   << " there; held back " << ms(l.held) << " ms";
+    // A slower copy followed (d012_frame_balance.hpp): what each frame holds.
+    if (l.frames.follow() >= 0.1) {
+        char text[32];
+        std::snprintf(text, sizeof text, "%.1f", l.frames.follow());
+        std::cout << ", following the other copy's pace by " << text << " ms a frame";
+    }
     if (l.trips != 0u)
         std::cout << "; round trip " << l.trip_total / l.trips << " ms on average, " << l.trip_least << " to "
                   << l.trip_most;
@@ -1724,6 +1738,17 @@ std::uint32_t rollback_for(bool through_public_server) {
     if (text.empty() || text == "auto") return through_public_server ? kServerRollback : 0u;
     if (text == "off" || text == "0") return 0u;
     return static_cast<std::uint32_t>(std::clamp<unsigned long>(std::strtoul(text.c_str(), nullptr, 10), 1u, 12u));
+}
+
+// D012_NET_SLOW (a test switch, above): this battle frame comes that much later.
+void slow_frame() {
+    static const std::chrono::microseconds by = [] {
+        const char *text = std::getenv("D012_NET_SLOW");
+        const double ms = text != nullptr ? std::strtod(text, nullptr) : 0.0;
+        if (ms > 0.0) std::cout << "[battle-net] each battle frame comes " << ms << " ms later (D012_NET_SLOW)" << std::endl;
+        return std::chrono::microseconds(ms > 0.0 ? static_cast<long long>(std::min(ms, 1000.0) * 1000.0) : 0);
+    }();
+    if (by.count() > 0) portablekit::hle_extension::hold_back(by);
 }
 
 // Rollback's leading copy: the frames below `upto` whose inputs are both
@@ -2042,6 +2067,7 @@ Pads exchange(std::uint64_t frame, const input::Pad &mine) {
     Link &l = battle_link();
     Local local;
     local.pad = mine;
+    slow_frame();
     const auto [me, them] = trade(l, frame, local);
     Pads pads;
     pads.player[local_player] = me.pad;
@@ -2062,6 +2088,7 @@ Pads exchange_ahead(std::uint64_t frame, const input::Pad &mine, bool rerun, boo
     Link &l = battle_link();
     Local local;
     local.pad = mine;
+    if (!rerun) slow_frame();
     const auto [me, them] = trade_ahead(l, frame, local, rollback_frames(), rerun, guessed);
     Pads pads;
     pads.player[local_player] = me.pad;
