@@ -58,7 +58,8 @@ if(D012_INSTALLER_BUILD AND ANDROID)
     set(d012_game_code "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_game_code.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_game.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_screens.cpp"
-                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_device_compile.cpp")
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_device_compile.cpp"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_code.cpp")
 elseif(D012_INSTALLER_BUILD)
     set(d012_profile_dir "${CMAKE_BINARY_DIR}/installer-profile")
     # PortableKit's main() becomes d012_portablekit_main, behind the port's
@@ -66,7 +67,8 @@ elseif(D012_INSTALLER_BUILD)
     set(d012_corpus NO_CORPUS HOST_MAIN_NAME d012_portablekit_main)
     set(d012_game_code "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_game_code.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_game.cpp"
-                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_screens.cpp")
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_screens.cpp"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_code.cpp")
 else()
     set(d012_profile_dir "${D012_WORK_DIR}")
     set(d012_corpus)
@@ -79,6 +81,8 @@ portablekit_add_game(D012Native ${d012_corpus}
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_profile.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_hle.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_prx.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_data_install.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_data_install_rules.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_json.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_manifest.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mods.cpp"
@@ -146,6 +150,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_cheats.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_ap_cheat.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_skill_pages.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_jecht_timing.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_title_quit.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_no_window.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_no_window_rules.cpp"
@@ -427,6 +432,7 @@ add_library(d012_manifest STATIC "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_json.cpp
                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_discord_rules.cpp"
                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_versus_rules.cpp"
                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_no_window_rules.cpp"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_data_install_rules.cpp"
                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_voice_scenes.cpp"
                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_manifest.cpp"
                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_package_index.cpp"

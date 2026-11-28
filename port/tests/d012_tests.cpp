@@ -11,9 +11,11 @@
 #include "cheats/cwcheat.hpp"
 #include "d012_battle_cheat_codes.hpp"
 #include "d012_battle_relay.hpp"
+#include "d012_data_install_rules.hpp"
 #include "d012_discord_rules.hpp"
 #include "d012_dlc_packs_plan.hpp"
 #include "d012_frame_balance.hpp"
+#include "d012_jecht_timing_rules.hpp"
 #include "d012_json.hpp"
 #include "d012_manikin_rules.hpp"
 #include "d012_mod_manifest.hpp"
@@ -63,6 +65,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <memory>
 #include <span>
 #include <sstream>
@@ -994,6 +997,35 @@ void test_update_rules() {
     expect(!rules::sums_signed(message, good.substr(1), key), "a short signature is refused");
 }
 
+// The game's Data Install, off: which paths are kept from the game, and the
+// switch that brings it back (host/d012_data_install_rules.cpp).
+void test_data_install_rules() {
+    namespace rules = d012::data_install_rules;
+    expect(rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data"), "the install's folder is the install's");
+    expect(rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data/DISSINST.DAT") &&
+               rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data/PARAM.SFO"),
+           "so are its files");
+    expect(rules::is_install_path("ms0:/PSP/SAVEDATA/ULES01505Data/DISSINST.DAT"), "the European disc's too");
+    expect(rules::is_install_path("fatms0:/psp/savedata/ulus10566data") && rules::is_install_path("ms0://PSP/SAVEDATA/ULUS10566Data/"),
+           "any device, any case, extra slashes");
+    expect(!rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566GameData00/DISSIDIA.BIN") &&
+               !rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566GameData00"),
+           "the saves are not");
+    expect(!rules::is_install_path("ms0:/PSP/SAVEDATA") && !rules::is_install_path("ms0:/PSP/SAVEDATA/") &&
+               !rules::is_install_path("ms0:/PSP/GAME/ULUS10566/2f9c99ab.edat"),
+           "SAVEDATA itself and the DLC folder are not");
+    expect(!rules::is_install_path("ms0:/PSP/SAVEDATA/ULUS10566Data2") &&
+               !rules::is_install_path("ms0:/PSP/SAVEDATA/ULU510566Data") &&
+               !rules::is_install_path("ms0:/OTHER/SAVEDATA/ULUS10566Data"),
+           "nor names that only look like it");
+    expect(rules::install_folder_of("ms0:/PSP/SAVEDATA/ULUS10566Data/DISSINST.DAT") == "ULUS10566Data" &&
+               rules::install_folder_of("ms0:/PSP/SAVEDATA/ULUS10566GameData00").empty(),
+           "the folder's name, for the log");
+    expect(!rules::offered(nullptr) && !rules::offered("") && !rules::offered("0"),
+           "unset, empty and 0 leave Data Install off");
+    expect(rules::offered("1"), "D012_DATA_INSTALL=1 offers the game's own");
+}
+
 // What the player is told when the game cannot open its window, and its off
 // switch (host/d012_no_window_rules.cpp, issue 24).
 void test_no_window_rules() {
@@ -1712,18 +1744,27 @@ void test_online_rules() {
 }
 
 // Two copies with rollback played out in time alone: each runs its frames to
-// its own clock without waiting, sends its input for `delay` frames on, and
-// holds itself back as FrameBalance says. What it returns: how far apart the
-// copies ran each frame, in ms.
+// its own clock, waiting only `window` frames past the other's latest input,
+// sends its input for `delay` frames on, and holds itself back as FrameBalance
+// says. What it returns: how far apart the copies ran each frame, in ms.
 struct BalanceRun {
     int frames = 3000;
     int one_way_us = 60000;
     int stall_at = -1;      // copy 1 stops for `stall_us` on this frame
     int stall_us = 0;
+    int stall0_at = -1;     // copy 0 stops for `stall0_us` on this frame
+    int stall0_us = 0;
     int frame_us_0 = 33367;
-    int frame_us_1 = 33367;
+    int frame_us_1 = 33367;  // copy 1's frames below `slow_until` (-1: all); 33367 after
+    int slow_until = -1;
+    std::uint64_t window = 0;  // the rollback window; 0: never waits
     bool balance = true;
+    bool following = true;  // FrameBalance::set_following
     long long most_hold_us = 0;  // the most either was held on one frame
+    long long last_hold_us = 0;  // copy 0's on its last frame
+    int waits = 0;               // copy 0's waits at the window's edge
+    int late = 0;                // copy 0's frames run before the other's input came (guessed)
+    double seconds_900_1800 = 0.0;  // how long copy 0's frames 900 to 1800 took
 };
 
 std::vector<double> play_balance(BalanceRun &run) {
@@ -1738,6 +1779,8 @@ std::vector<double> play_balance(BalanceRun &run) {
     struct Copy {
         FrameBalance balance;
         std::map<std::uint64_t, Clock::time_point> ran, came;
+        std::set<std::uint64_t> got;  // the other's frames received
+        std::uint64_t their_count = delay;  // the other's frames held: all below this one
         std::vector<Packet> coming;
         long long next = 0;
         std::uint64_t frame = 0;
@@ -1745,32 +1788,55 @@ std::vector<double> play_balance(BalanceRun &run) {
     } copies[2];
     const auto when = [](long long us) { return Clock::time_point{} + std::chrono::microseconds(us); };
     const std::uint64_t last = static_cast<std::uint64_t>(run.frames);
+    for (Copy &c : copies) c.balance.set_following(run.following);
+    run.most_hold_us = run.last_hold_us = 0;  // a run copied from another keeps none of its results
+    run.waits = run.late = 0;
     while (copies[0].frame < last || copies[1].frame < last) {
         const int me = copies[1].frame >= last || (copies[0].frame < last && copies[0].next <= copies[1].next) ? 0 : 1;
         Copy &c = copies[me];
         Copy &other = copies[1 - me];
         const long long now = c.next;
+        if (run.window != 0u && c.frame >= delay && c.frame >= c.their_count + run.window && other.frame < last) {
+            // At the window's edge: wait for the other's next input.
+            long long due = other.next + run.one_way_us;
+            for (const Packet &p : c.coming) due = std::min(due, p.at);
+            if (due > now) {
+                if (me == 0) ++run.waits;
+                c.next = due;
+                continue;
+            }
+        }
         for (auto it = c.coming.begin(); it != c.coming.end();) {
             if (it->at > now) {
                 ++it;
                 continue;
             }
             c.came.emplace(it->frame, when(it->at));
+            c.got.insert(it->frame);
             c.balance.hear(it->slack);
             it = c.coming.erase(it);
         }
-        if (c.frame >= delay) c.ran[c.frame] = when(now);
+        while (c.got.count(c.their_count) != 0u) c.got.erase(c.their_count++);
+        if (c.frame >= delay) {
+            c.ran[c.frame] = when(now);
+            if (me == 0 && c.came.count(c.frame) == 0u) ++run.late;
+        }
         const auto slacks = d012::net::take_slacks(c.ran, c.came, c.frame);
         for (const auto slack : slacks) c.balance.note(slack);
         long long hold = 0;
-        if (run.balance && !slacks.empty()) hold = c.balance.hold().count();
+        if (run.balance && !slacks.empty()) hold = c.balance.take_hold().count();
         run.most_hold_us = std::max(run.most_hold_us, hold);
+        if (me == 0) run.last_hold_us = hold;
         other.coming.push_back({now + run.one_way_us, c.frame + delay, c.balance.sent_slack()});
         c.times.push_back(now);
-        c.next = now + (me == 0 ? run.frame_us_0 : run.frame_us_1) + hold;
+        const bool slow = run.slow_until < 0 || static_cast<int>(c.frame) < run.slow_until;
+        c.next = now + (me == 0 ? run.frame_us_0 : slow ? run.frame_us_1 : 33367) + hold;
         if (me == 1 && static_cast<int>(c.frame) == run.stall_at) c.next += run.stall_us;
+        if (me == 0 && static_cast<int>(c.frame) == run.stall0_at) c.next += run.stall0_us;
         ++c.frame;
     }
+    if (copies[0].times.size() > 1800u)
+        run.seconds_900_1800 = static_cast<double>(copies[0].times[1800] - copies[0].times[900]) / 1e6;
     std::vector<double> apart;
     for (std::size_t i = 0; i < copies[0].times.size(); ++i)
         apart.push_back(static_cast<double>(std::llabs(copies[0].times[i] - copies[1].times[i])) / 1000.0);
@@ -1794,7 +1860,8 @@ void test_frame_balance() {
     expect(ran.size() == 1u && ran.count(7u) == 1u, "frame balance: a frame without its input stays open");
     expect(came.size() == 1u && came.count(9u) == 1u, "frame balance: an input for a frame to come stays");
 
-    // The hold: nothing until both are known, nothing behind, at most the cap.
+    // The hold: nothing until both are known, nothing behind, a share of how
+    // far ahead.
     FrameBalance balance;
     balance.hear(40);
     for (std::size_t i = 0; i + 1u < FrameBalance::kFrames; ++i) balance.note(milliseconds(-60));
@@ -1802,23 +1869,39 @@ void test_frame_balance() {
            "frame balance: no hold before the slack is known");
     balance.note(milliseconds(-60));
     expect(balance.known() && balance.sent_slack() == -60, "frame balance: late inputs make a slack below 0");
-    expect(balance.hold() == FrameBalance::kMostHold, "frame balance: far ahead, the most hold");
+    expect(balance.hold() == std::chrono::microseconds(1562), "frame balance: 50 ms ahead, a thirty-second of it");
     balance.hear(-60);
     expect(balance.hold().count() == 0, "frame balance: level, no hold");
     balance.hear(-80);
     expect(balance.hold().count() == 0, "frame balance: behind, no hold");
     balance.hear(-56);
     expect(balance.hold() == std::chrono::microseconds(62), "frame balance: a sixty-fourth of the difference");
+    balance.hear(40);
+    balance.set_following(false);
+    expect(balance.take_hold() == FrameBalance::kMostShare && balance.follow() == 0.0,
+           "frame balance: without the follow, as before it: at most 1 ms");
+
+    // The follow: learned while ahead, unlearned while behind, never past the most.
+    FrameBalance follow;
+    for (std::size_t i = 0; i < FrameBalance::kFrames; ++i) follow.note(milliseconds(-100));
+    follow.hear(100);
+    for (int i = 0; i < 4096; ++i) (void)follow.take_hold();
+    expect(follow.follow() > 20.0 && follow.take_hold() == FrameBalance::kMostHold,
+           "frame balance: 100 ms ahead for long, the follow grows to the most");
+    follow.hear(-300);
+    for (int i = 0; i < 4096 && follow.follow() > 0.0; ++i) (void)follow.take_hold();
+    expect(follow.follow() == 0.0 && follow.take_hold().count() == 0, "frame balance: behind, the follow goes back to 0");
 
     // A stall of 130 ms on one copy, at a 120 ms round trip with every input
-    // late: the copies come level again, as they do not without the hold.
+    // late: the copies come level again, as they do not without the hold, and a
+    // one-off stall never holds a frame back more than a few ms.
     BalanceRun stall;
     stall.stall_at = 300;
     stall.stall_us = 130000;
     const std::vector<double> apart = play_balance(stall);
     expect(apart[299] < 3.0 && apart[305] > 120.0, "frame balance: the stall puts the copies 130 ms apart");
     expect(apart[900] < 6.0 && apart[2999] < 6.0, "frame balance: level again within 20 s of a stall");
-    expect(stall.most_hold_us <= FrameBalance::kMostHold.count(), "frame balance: never more than the most hold");
+    expect(stall.most_hold_us <= 6000, "frame balance: a one-off stall, no frame held back more than 6 ms");
     BalanceRun without = stall;
     without.balance = false;
     expect(play_balance(without)[2999] > 120.0, "frame balance: without the hold the stall stays");
@@ -1832,6 +1915,50 @@ void test_frame_balance() {
     BalanceRun distant = stall;
     distant.one_way_us = 150000;
     expect(play_balance(distant)[2999] < 6.0, "frame balance: level again at a 300 ms round trip");
+
+    // A copy 15% slow on every frame (a slower machine), with rollback's window
+    // of 7 frames and a 4 ms round trip, as the Steam Deck against a slow PC copy
+    // on 27 November 2026: the faster copy follows its pace within 20 s and
+    // waits no more (the two about 10 ms apart, well inside a frame of delay).
+    // With the old 1 ms hold it ran ahead, waited at the window's edge on
+    // almost every frame and guessed nearly all of them.
+    BalanceRun slow;
+    slow.frames = 6000;
+    slow.one_way_us = 2000;
+    slow.frame_us_1 = 38372;
+    slow.window = 7u;
+    const std::vector<double> followed = play_balance(slow);
+    expect(followed[600] < 15.0 && followed[5999] < 15.0, "frame balance: a copy 15% slow is followed within 20 s");
+    expect(slow.waits == 0 && slow.late < 400, "frame balance: following it, no waits and few guesses");
+    expect(slow.last_hold_us > 4000 && slow.last_hold_us < 6000,
+           "frame balance: following it, about the 5 ms it lacks each frame");
+    BalanceRun unfollowed = slow;
+    unfollowed.following = false;
+    play_balance(unfollowed);
+    expect(unfollowed.waits > 3000 && unfollowed.late > 5000 && unfollowed.most_hold_us <= 1000,
+           "frame balance: without the follow (the old 1 ms hold), waits and guesses");
+    BalanceRun slow_far = slow;
+    slow_far.one_way_us = 150000;
+    expect(play_balance(slow_far)[5999] < 15.0 && slow_far.waits < 50, "frame balance: followed at a 300 ms round trip");
+    // A hitch on each copy as the battle starts (one loads a moment longer,
+    // then the other), as two copies of the game on one PC showed on 28
+    // November 2026: both may learn a little follow, and level again they must
+    // forget it within 30 s, or each holds the other back for a minute.
+    BalanceRun hitches;
+    hitches.frames = 3000;
+    hitches.one_way_us = 2000;
+    hitches.window = 7u;
+    hitches.stall_at = 20;
+    hitches.stall_us = 300000;
+    hitches.stall0_at = 60;
+    hitches.stall0_us = 300000;
+    play_balance(hitches);
+    expect(hitches.seconds_900_1800 < 30.15, "frame balance: after hitches at the start, full speed within 30 s");
+    // Slow for 10 s, then at full speed again: the follow is unlearned.
+    BalanceRun slow_while = slow;
+    slow_while.slow_until = 600;
+    expect(play_balance(slow_while)[5999] < 6.0 && slow_while.last_hold_us < 500,
+           "frame balance: a copy slow for a while, then followed no more");
 }
 
 // The package index and the plan for serving mod files in place of entries
@@ -2172,6 +2299,127 @@ void test_summon_slots() {
 }
 
 // The 10 Skills cheat: the other page packed into the list's sixth slot.
+// Jecht timing's rules, on Jecht Rush's combo entries as the USA disc has them
+// (obj/p_ten200.objx `comb`, commands 500 to 529) and his attack records'
+// order; the strong windows are the ones measured in the game
+// (docs/port/jecht-timing.md).
+void test_jecht_timing() {
+    namespace jt = d012::jecht_timing::rules;
+    using S = jt::Stage;
+    const auto e = [](std::initializer_list<S> stages) { return jt::Entry{true, std::vector<S>(stages)}; };
+    const std::vector<jt::Entry> entries = {
+        // Ground (command 500 and the entries it enables).
+        e({{1628, 0, -1}, {1629, 8, 20}, {1630, 8, 20}}),
+        e({{1628, 0, -1}, {1629, 8, 20}, {1666, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 8, 20}, {1667, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 8, 20}, {1630, 26, 38}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1666, 26, 38}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1667, 26, 38}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1633, 36, 46}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1634, 36, 46}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1666, 44, 56}}),
+        e({{1628, 0, -1}, {1664, 18, 28}, {1667, 44, 56}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1672, 34, 46}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1639, 44, 54}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1638, 44, 54}}),
+        e({{1628, 0, -1}, {1665, 18, 28}, {1672, 52, 64}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1630, 8, 20}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1666, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1667, 18, 28}}),
+        e({{1628, 0, -1}, {1629, 26, 38}, {1630, 26, 38}}),
+        // Air (command 520 and the entries it enables).
+        e({{1668, 0, -1}, {1669, 28, 40}, {1670, 28, 40}}),
+        e({{1668, 0, -1}, {1669, 28, 40}, {1672, 38, 48}}),
+        e({{1668, 0, -1}, {1669, 28, 40}, {1670, 46, 58}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1672, 42, 54}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1639, 52, 62}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1638, 52, 62}}),
+        e({{1668, 0, -1}, {1671, 38, 48}, {1672, 60, 72}}),
+        e({{1668, 0, -1}, {1669, 46, 58}, {1670, 28, 40}}),
+        e({{1668, 0, -1}, {1669, 46, 58}, {1672, 38, 48}}),
+        e({{1668, 0, -1}, {1669, 46, 58}, {1670, 46, 58}}),
+        // Jecht Block: no windows to time.
+        e({{2086, 0, -1}, {2087, 0, -1}, {2088, 0, -1}}),
+    };
+    // Jecht's attack records in their order, and which are strong hits.
+    const std::vector<std::uint16_t> records = {1628, 1629, 1630, 1665, 1667, 1664, 1666, 1634, 1633,
+                                                1668, 1669, 1670, 1671, 1672, 1638, 1639, 2086, 2087, 2088};
+    const std::vector<const char *> names = {"LAND_LOW_1", "LAND_LOW_2", "LAND_LOW_3", "LAND_MIDDLE_UP_",
+                                             "LAND_MIDDLE_UP_", "LAND_MIDDLE_2", "LAND_MIDDLE_3", "LAND_HIGH_UP",
+                                             "LAND_HIGH", "AIR_LOW_1", "AIR_LOW_2", "AIR_LOW_3", "AIR_MIDDLE_2",
+                                             "AIR_MIDDLE_3", "AIR_HIGH_DOWN", "AIR_HIGH", "LAND_BLOCK_1",
+                                             "LAND_BLOCK_2", "LAND_BLOCK_3"};
+    const auto order = [&](std::uint16_t a) {
+        const auto it = std::find(records.begin(), records.end(), a);
+        return it == records.end() ? -1 : static_cast<int>(it - records.begin());
+    };
+    const auto tier = [&](std::uint16_t a) { return jt::tier_of_name(names[static_cast<std::size_t>(order(a))]); };
+    const auto is_strong_after_low = [&](std::uint16_t a) { return tier(a) == jt::kTierMiddle; };
+    const auto after = [&](std::uint16_t current) { return jt::follow_ups(entries, current, order, tier); };
+    const auto window_after = [&](std::uint16_t current) {
+        const auto f = after(current);
+        return jt::strong_window(f);
+    };
+
+    const auto low = after(1628);
+    expect(low.size() == 3 && low[0].attack == 1629 && low[0].windows.size() == 2 && low[1].attack == 1665 &&
+               low[2].attack == 1664,
+           "jecht: the first ground punch's follow-ups, in the records' order, windows once each");
+    // What the trials saw after the first ground punch, frame by frame. The
+    // rules leave out the selector's input condition, so the up version
+    // (1665) stands for the plain one the trials got (1664): both strong.
+    const struct { float frame; std::uint16_t attack; } seen[] = {
+        {8, 1629}, {16, 1629}, {18, 1629}, {20, 1665}, {24, 1665}, {26, 1629}, {34, 1629}};
+    for (const auto &s : seen) {
+        const jt::FollowUp *w = jt::winner(low, s.frame);
+        expect(w != nullptr && w->attack == s.attack && w->strong == is_strong_after_low(s.attack),
+               "jecht: the first ground punch at frame " + std::to_string(static_cast<int>(s.frame)));
+    }
+    expect(jt::winner(low, 6) == nullptr && jt::winner(low, 38) == nullptr, "jecht: nothing before 8 or from 38");
+
+    const struct { std::uint16_t current; jt::Window window; } windows[] = {
+        {1628, {20, 26}}, {1629, {20, 26}}, {1664, {38, 44}}, {1665, {46, 52}},
+        {1668, {40, 46}}, {1669, {40, 46}}, {1671, {54, 60}},
+    };
+    for (const auto &w : windows) {
+        const auto found = window_after(w.current);
+        expect(found && *found == w.window, "jecht: the strong window after " + std::to_string(w.current));
+    }
+    expect(!window_after(1630) && !window_after(1633) && !window_after(2086), "jecht: no strong window after a last hit or a block");
+
+    // A disabled entry does not count: without the MIDDLE entries, no strong window.
+    std::vector<jt::Entry> weak_only = entries;
+    for (jt::Entry &entry : weak_only)
+        if (entry.stages.size() > 1 && entry.stages[1].attack != 1629) entry.enabled = false;
+    expect(!jt::strong_window(jt::follow_ups(weak_only, 1628, order, tier)), "jecht: disabled entries left out");
+    expect(jt::tier_of_name("LAND_BLOCK_1") == jt::kTierNone && jt::tier_of_name("AIR_HIGH_DOWN") == jt::kTierHigh,
+           "jecht: tiers by name");
+
+    const jt::Window w{20, 26};
+    const jt::Judgement on = jt::judge(22, w), early = jt::judge(18, w), late = jt::judge(30, w);
+    expect(on.verdict == jt::Verdict::OnTime && early.verdict == jt::Verdict::Early &&
+               std::abs(early.ms_off - 33.33f) < 0.1f && late.verdict == jt::Verdict::Late &&
+               std::abs(late.ms_off - 66.67f) < 0.1f,
+           "jecht: a press judged against the window");
+    expect(std::abs(jt::ms(20) - 333.33f) < 0.1f && jt::checked_frame(18, 2) == 20, "jecht: milliseconds and the checked frame");
+
+    // The live counter: read at frame 16, a press is checked at 20 until the
+    // next read; the counter passes 20 halfway there, holds when the clock
+    // stops, and never runs past the next read's value.
+    expect(jt::live_frame(16, 2, 0.0f, true) == 19 && jt::live_frame(16, 2, 0.5f, true) == 20 &&
+               jt::live_frame(16, 2, 1.0f, true) == 21 && jt::live_frame(16, 2, 3.0f, true) == 21 &&
+               jt::live_frame(16, 2, -1.0f, true) == 19 && jt::live_frame(16, 2, 0.5f, false) == 20,
+           "jecht: the live counter between reads");
+    // Its colour is the verdict a press would get: early, then on time over
+    // the window's three checks, then late.
+    const jt::Window ground{20, 26};
+    expect(jt::judge(jt::live_frame(16, 2, 0.4f, true), ground).verdict == jt::Verdict::Early &&
+               jt::judge(jt::live_frame(16, 2, 0.6f, true), ground).verdict == jt::Verdict::OnTime &&
+               jt::judge(jt::live_frame(22, 2, 0.4f, true), ground).verdict == jt::Verdict::OnTime &&
+               jt::judge(jt::live_frame(22, 2, 0.6f, true), ground).verdict == jt::Verdict::Late,
+           "jecht: the live counter's colour against the window");
+}
+
 void test_skill_pages() {
     namespace sp = d012::skill_pages;
     // Every page the cheat can hold comes back as it went in.
@@ -2883,6 +3131,7 @@ int main(int argc, char **argv) {
     test_psp_iso();
     test_update_rules();
     test_no_window_rules();
+    test_data_install_rules();
     test_discord_rules();
     test_versus_rules();
     test_voice_scenes();
@@ -2896,6 +3145,7 @@ int main(int argc, char **argv) {
     test_frame_balance();
     test_summon_slots();
     test_skill_pages();
+    test_jecht_timing();
     test_battle_cheats();
     test_package_index();
     test_original_moves();

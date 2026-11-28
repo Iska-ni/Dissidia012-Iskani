@@ -1,7 +1,7 @@
-From 11858994cde49e49c0b04dc1da72d1c50bc30e5b Mon Sep 17 00:00:00 2001
+From 9ea855054de3f76c4d9d25de198f0934b9dae04d Mon Sep 17 00:00:00 2001
 From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
 Date: Sat, 28 Nov 2026 11:43:36 +1030
-Subject: [PATCH] Menu: a disabled row's note only where it fits
+Subject: [PATCH 133/133] Menu: a disabled row's note only where it fits
 
 A disabled row draws its note (why it is off) left of its value. On a
 slider row, whose bar takes much of the width, a long note ran over the

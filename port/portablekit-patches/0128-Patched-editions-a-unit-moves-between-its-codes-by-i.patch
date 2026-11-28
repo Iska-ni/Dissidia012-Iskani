@@ -1,0 +1,346 @@
+From 55e3dced60198c11b3d4f4dfc54d2bd16289b651 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 21:34:46 +1030
+Subject: [PATCH] Patched editions: a unit moves between its codes by its own
+ range
+
+A unit goes from the release's code to a compiled variant or the
+interpreter and back by the addresses it covers, not from one address:
+Runtime::retire_unit_code(first, last), restore_retired_unit(first,
+last), which gives each address back the function it had, and
+has_retired_code(first, last), in place of retired_unit_range().
+
+The lookups from one address went to a neighbour up to 256 bytes away,
+to get past a host replacement, and near a unit's edge that neighbour
+was the next unit. In Emendatus (Dissidia 012) the memory-copy unit,
+which the mod hooks during a battle, was taken as retired from its
+neighbour's code, so it was never retired itself; when the battle ended
+and the hook came out, giving it back put the neighbour, which holds the
+mod's overlay-loader hook, on the release's code. The loader hook never
+ran again, so every battle loaded after one that used the hooked move
+lost the mod's battle hooks.
+
+<prefix>_TRACE_PATCHED=1 logs each unit as it moves. test_unit_variants
+moves the next unit out and back while one runs its variant.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/patched_edition.cpp      |  32 ++++++++--
+ host/patched_edition.hpp      |   5 +-
+ include/psprecomp/runtime.hpp |  34 +++++++----
+ src/runtime.cpp               | 109 +++++++++++++++++++---------------
+ tests/test_main.cpp           |  18 +++++-
+ 5 files changed, 131 insertions(+), 67 deletions(-)
+
+diff --git a/host/patched_edition.cpp b/host/patched_edition.cpp
+index 58b7c51..d6d87bc 100644
+--- a/host/patched_edition.cpp
++++ b/host/patched_edition.cpp
+@@ -140,6 +140,11 @@ bool trace_every_word() {
+     return every;
+ }
+ 
++bool trace_units() {
++    static const bool units = portablekit::env("TRACE_PATCHED") != nullptr;
++    return units;
++}
++
+ void trace_word(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t was, std::uint32_t now) {
+     // Inside a unit taken for the interpreter only a port's own functions are
+     // still registered; each has a function of its own, unlike the unit's
+@@ -181,8 +186,10 @@ Region::Unit *unit_of(psprecomp::Runtime &runtime, Region &region, std::uint32_t
+     std::uint32_t first = 0u, last = 0u;
+     if (!runtime.unit_range(address, first, last)) return nullptr;
+     Region::Unit unit{first, last};
+-    std::uint32_t retired_first = 0u, retired_last = 0u;
+-    if (runtime.retired_unit_range(address, retired_first, retired_last)) unit.code = Region::Unit::Code::Interpreted;
++    // Retired already: the whole executable taken for the interpreter
++    // (<prefix>_PATCHED_INTERPRET_ALL). Asked of the unit's own range: a lookup
++    // from one address can land in the neighbouring unit near an edge.
++    if (runtime.has_retired_code(first, last)) unit.code = Region::Unit::Code::Interpreted;
+     return &region.units.emplace(first, unit).first->second;
+ }
+ 
+@@ -230,12 +237,27 @@ Region::Unit::Code settle(psprecomp::Runtime &runtime, Region &region, Region::U
+     if (interpreted_wholly(region)) want = Code::Interpreted;
+     if (want == unit.code && (want != Code::Variant || key == unit.key)) return unit.code;
+ 
++    // Each step works on the unit's own addresses only: the units on either
++    // side may be on other code (a lookup from one address once found the
++    // neighbour's, and putting a unit back put the neighbour on the release's
++    // code, dropping the patch's own variant there).
++    std::uint32_t moved = 0u;
+     // Off the code it runs now...
+     if (unit.code == Code::Variant) runtime.drop_unit_code(unit.first, unit.last);
+-    else if (unit.code == Code::Release && want != Code::Release) runtime.retire_recompiled_unit(unit.first);
++    else if (unit.code == Code::Release && want != Code::Release) moved = runtime.retire_unit_code(unit.first, unit.last);
+     // ...onto the one it wants.
+-    if (want == Code::Release) runtime.restore_retired_unit(unit.first);
++    if (want == Code::Release) moved = runtime.restore_retired_unit(unit.first, unit.last);
+     else if (want == Code::Variant) runtime.register_unit_variant(unit.first, unit.last, variant);
++    if (trace_units()) {
++        const auto name_of = [](Code code) {
++            return code == Code::Release ? "the release's code" : code == Code::Variant ? "a compiled variant"
++                                                                                       : "the interpreter";
++        };
++        std::cout << "[patched] " << region.name << " unit " << psprecomp::hex32(unit.first) << "-"
++                  << psprecomp::hex32(unit.last) << ": " << name_of(unit.code) << " -> " << name_of(want);
++        if (moved != 0u) std::cout << " (" << moved << " addresses " << (want == Code::Release ? "back" : "retired") << ")";
++        std::cout << std::endl;
++    }
+     unit.code = want;
+     unit.key = want == Code::Variant ? key : 0u;
+     return want;
+@@ -302,7 +324,7 @@ void reset_region(psprecomp::Runtime &runtime, Region &region) {
+     region.patches.clear();
+     for (auto &[first, unit] : region.units) {
+         if (unit.code == Region::Unit::Code::Variant) runtime.drop_unit_code(unit.first, unit.last);
+-        if (unit.code != Region::Unit::Code::Release) runtime.restore_retired_unit(unit.first);
++        if (unit.code != Region::Unit::Code::Release) runtime.restore_retired_unit(unit.first, unit.last);
+     }
+     region.units.clear();
+ }
+diff --git a/host/patched_edition.hpp b/host/patched_edition.hpp
+index 8f5cebd..620db18 100644
+--- a/host/patched_edition.hpp
++++ b/host/patched_edition.hpp
+@@ -125,7 +125,10 @@ void reset_region(psprecomp::Runtime &runtime, Region &region);
+ // The variants library's file name for this platform.
+ [[nodiscard]] std::filesystem::path variants_library_path();
+ 
+-// <prefix>_TRACE_PATCHED=2: logs a changed word of code, and the nearest
++// <prefix>_TRACE_PATCHED=1: logs each unit as it moves between the release's
++// code, a compiled variant and the interpreter.
++[[nodiscard]] bool trace_units();
++// <prefix>_TRACE_PATCHED=2: also logs a changed word of code, and the nearest
+ // function at or below it that a port registered in place of the game's own
+ // and that stays where the unit around it went to the interpreter: a port's
+ // replacement of a function the patch changes runs instead of the patch.
+diff --git a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+index 3f6f90d..2b9da23 100644
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -129,18 +129,25 @@ public:
+     // registered_function() still answers for what was taken. Returns how many
+     // addresses were taken: 0 when `address` holds no recompiled code.
+     std::uint32_t retire_recompiled_unit(std::uint32_t address);
+-    // A unit retire_recompiled_unit() took, given back: its addresses are
+-    // registered again, and its entry in the dense table when it had one. For
+-    // code compiled from the image the guest holds once a patch has written
+-    // its own words: the unit is taken while memory differs from that image
+-    // and comes back when it matches. Returns how many addresses came back.
+-    std::uint32_t restore_retired_unit(std::uint32_t address);
+-    // The first and last address of the retired unit `address` belongs to
+-    // (host replacements inside it included); false when it is in none.
+-    bool retired_unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const;
+-    // The same for the unit `address` is in, registered or retired: the
+-    // addresses one generated unit covers. False when no unit covers it.
++    // The first and last address of the unit `address` is in, registered or
++    // retired (host replacements inside it included): the addresses one
++    // generated unit covers. False when no unit covers it.
+     bool unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const;
++    // The unit [first, last] (as unit_range() gives it) out of dispatch, as
++    // retire_recompiled_unit() takes one, but by its range: nothing outside it
++    // is looked at or taken. A lookup from one address goes to a neighbour to
++    // get past a host replacement, and near a unit's edge that neighbour can
++    // be the next unit. Returns how many addresses were taken.
++    std::uint32_t retire_unit_code(std::uint32_t first, std::uint32_t last);
++    // What was retired in [first, last] given back, each address to the
++    // function it had, and the unit's entry in the dense table when it had
++    // one; a host replacement registered there since stays. For code compiled
++    // from the image the guest holds once a patch has written its own words:
++    // the unit is taken while memory differs from that image and comes back
++    // when it matches. Returns how many addresses came back.
++    std::uint32_t restore_retired_unit(std::uint32_t first, std::uint32_t last);
++    // True when an address in [first, last] holds retired code.
++    [[nodiscard]] bool has_retired_code(std::uint32_t first, std::uint32_t last) const;
+     // Another unit's code for the addresses [first, last] of a retired unit
+     // (a patched edition's compiled variant of it): `register_unit` registers
+     // its functions, as a corpus does, except where a host replacement stands.
+@@ -274,6 +281,11 @@ private:
+                         std::vector<decltype(functions_)::node_type> *keep);
+     // The direct-table part of register_function().
+     void index_function(std::uint32_t address, RecompiledFunction function, bool chainable);
++    // The direct tables' entries for `address` cleared.
++    void clear_direct_entry(std::uint32_t address);
++    // The dense table's index of the generated unit holding `address`, or
++    // kGeneratedUnitFastCapacity when there is none.
++    [[nodiscard]] std::size_t generated_unit_index(std::uint32_t address) const;
+     // Direct PC table, covering only the registered code window rather than all
+     // of guest RAM.  direct_base_ is its 1 MiB-aligned first canonical address.
+     std::vector<RecompiledFunction> direct_functions_;
+diff --git a/src/runtime.cpp b/src/runtime.cpp
+index ad6874b..159141d 100644
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -1317,29 +1317,6 @@ std::uint32_t Runtime::retire_recompiled_unit(std::uint32_t address) {
+     return taken;
+ }
+ 
+-bool Runtime::retired_unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const {
+-    address &= ~3u;
+-    // A host replacement may stand on the word itself: a neighbour says which
+-    // retired unit it stands in.
+-    auto found = retired_functions_.find(address);
+-    for (std::uint32_t step = 4u; found == retired_functions_.end() && step <= 256u; step += 4u) {
+-        found = retired_functions_.find(address + step);
+-        if (found == retired_functions_.end()) found = retired_functions_.find(address - step);
+-    }
+-    if (found == retired_functions_.end()) return false;
+-    const RecompiledFunction unit = found->second;
+-    // A retired address of this unit, or a host replacement standing inside it.
+-    const auto inside = [&](std::uint32_t at) {
+-        if (const auto r = retired_functions_.find(at); r != retired_functions_.end()) return r->second == unit;
+-        const auto f = functions_.find(at);
+-        return f != functions_.end() && !f->second.name.starts_with("recomp_unit_");
+-    };
+-    first = last = address;
+-    while (inside(first - 4u)) first -= 4u;
+-    while (inside(last + 4u)) last += 4u;
+-    return true;
+-}
+-
+ bool Runtime::unit_range(std::uint32_t address, std::uint32_t &first, std::uint32_t &last) const {
+     address &= ~3u;
+     // The unit's code at an address: registered, or retired from it.
+@@ -1389,45 +1366,79 @@ void Runtime::drop_unit_code(std::uint32_t first, std::uint32_t last) {
+         const auto found = functions_.find(at);
+         if (found == functions_.end() || !found->second.name.starts_with("recomp_unit_")) continue;
+         functions_.erase(found);
+-        const std::uint32_t c = memory_.canonical(at);
+-        if (c >= direct_base_) {
+-            const std::size_t index = static_cast<std::size_t>(c - direct_base_) / 4u;
+-            if (index < direct_functions_.size()) {
+-                direct_functions_[index] = nullptr;
+-                direct_chainable_[index] = nullptr;
+-            }
+-        }
++        clear_direct_entry(at);
+     }
+ }
+ 
+-std::uint32_t Runtime::restore_retired_unit(std::uint32_t address) {
+-    std::uint32_t first = 0u, last = 0u;
+-    if (!retired_unit_range(address, first, last)) return 0u;
+-    RecompiledFunction unit = nullptr;
+-    for (std::uint32_t at = first; at <= last && unit == nullptr; at += 4u)
+-        if (const auto found = retired_functions_.find(at); found != retired_functions_.end()) unit = found->second;
++std::uint32_t Runtime::retire_unit_code(std::uint32_t first, std::uint32_t last) {
++    std::uint32_t taken = 0u;
++    for (std::uint32_t at = first & ~3u; at <= last; at += 4u) {
++        const auto found = functions_.find(at);
++        if (found == functions_.end() || !found->second.name.starts_with("recomp_unit_")) continue;
++        retired_functions_[at] = found->second.function;
++        functions_.erase(found);
++        clear_direct_entry(at);
++        ++taken;
++    }
++    // The dense table and the direct chains into this unit go through the exact
++    // per-address path from now on, which finds nothing and returns to dispatch.
++    if (const std::size_t index = generated_unit_index(first);
++        taken != 0u && index < kGeneratedUnitFastCapacity && generated_units_[index] != nullptr) {
++        retired_fast_units_[index] = generated_units_[index];
++        generated_units_[index] = nullptr;
++        generated_unit_disabled_[index] = 1u;
++    }
++    return taken;
++}
++
++std::uint32_t Runtime::restore_retired_unit(std::uint32_t first, std::uint32_t last) {
+     std::uint32_t restored = 0u;
+-    for (std::uint32_t at = first; at <= last; at += 4u) {
++    for (std::uint32_t at = first & ~3u; at <= last; at += 4u) {
+         const auto found = retired_functions_.find(at);
+-        if (found == retired_functions_.end() || found->second != unit) continue;
++        if (found == retired_functions_.end()) continue;
++        const RecompiledFunction function = found->second;
+         retired_functions_.erase(found);
+-        register_function(at, unit, "recomp_unit_restored");
++        // A host replacement registered over the retired code since stays.
++        if (const auto here = functions_.find(at);
++            here != functions_.end() && !here->second.name.starts_with("recomp_unit_"))
++            continue;
++        register_function(at, function, "recomp_unit_restored");
+         ++restored;
+     }
+-    if (generated_unit_layout_valid_ && generated_unit_span_ != 0u) {
+-        const std::uint32_t c = memory_.canonical(first);
+-        if (c >= generated_unit_base_) {
+-            const std::size_t index = (c - generated_unit_base_) / generated_unit_span_;
+-            if (const auto fast = retired_fast_units_.find(index); fast != retired_fast_units_.end()) {
+-                generated_units_[index] = fast->second;
+-                generated_unit_disabled_[index] = 0u;
+-                retired_fast_units_.erase(fast);
+-            }
++    if (const std::size_t index = generated_unit_index(first); index < kGeneratedUnitFastCapacity) {
++        if (const auto fast = retired_fast_units_.find(index); fast != retired_fast_units_.end()) {
++            generated_units_[index] = fast->second;
++            generated_unit_disabled_[index] = 0u;
++            retired_fast_units_.erase(fast);
+         }
+     }
+     return restored;
+ }
+ 
++bool Runtime::has_retired_code(std::uint32_t first, std::uint32_t last) const {
++    if (retired_functions_.empty()) return false;
++    for (std::uint32_t at = first & ~3u; at <= last; at += 4u)
++        if (retired_functions_.contains(at)) return true;
++    return false;
++}
++
++void Runtime::clear_direct_entry(std::uint32_t address) {
++    const std::uint32_t c = memory_.canonical(address);
++    if (c < direct_base_) return;
++    const std::size_t index = static_cast<std::size_t>(c - direct_base_) / 4u;
++    if (index >= direct_functions_.size()) return;
++    direct_functions_[index] = nullptr;
++    direct_chainable_[index] = nullptr;
++}
++
++std::size_t Runtime::generated_unit_index(std::uint32_t address) const {
++    if (!generated_unit_layout_valid_ || generated_unit_span_ == 0u) return kGeneratedUnitFastCapacity;
++    const std::uint32_t c = memory_.canonical(address);
++    if (c < generated_unit_base_) return kGeneratedUnitFastCapacity;
++    const std::size_t index = (c - generated_unit_base_) / generated_unit_span_;
++    return index < kGeneratedUnitFastCapacity ? index : kGeneratedUnitFastCapacity;
++}
++
+ void Runtime::take_functions(std::uint32_t start, std::uint32_t end,
+                              std::vector<decltype(functions_)::node_type> *keep) {
+     // Another image comes to these addresses: what was retired there is gone.
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index 462bf13..7b358aa 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -194,10 +194,26 @@ static void test_unit_variants() {
+                 runtime.registered_function(0x08804010u) == &chained_switch_context &&
+                 runtime.registered_function(0x08804040u) == &neighbour_unit_code,
+             "A variant replaced a host function or registered past its unit");
++    // The next unit taken and given back while this one runs its variant: a
++    // patch written near the edge between them and taken back. Each step must
++    // stay on that unit's own addresses (a lookup from one address once found
++    // this unit's retired code, and giving the next unit back put this one on
++    // its release code, dropping the variant).
++    constexpr std::uint32_t next_first = 0x08804040u, next_last = 0x0880407Cu;
++    require(!runtime.has_retired_code(next_first, next_last) && runtime.has_retired_code(first, last),
++            "has_retired_code answered for the neighbouring unit");
++    require(runtime.retire_unit_code(next_first, next_last) == 16u && !runtime.has_function(next_first) &&
++                runtime.registered_function(0x0880403Cu) == &variant_unit_code,
++            "Retiring the next unit left its code or took this unit's variant");
++    require(runtime.restore_retired_unit(next_first, next_last) == 16u &&
++                runtime.registered_function(next_first) == &neighbour_unit_code &&
++                runtime.registered_function(0x08804020u) == &variant_unit_code &&
++                runtime.registered_function(0x0880403Cu) == &variant_unit_code,
++            "Giving the next unit back replaced this unit's variant");
+     runtime.drop_unit_code(first, last);
+     require(!runtime.has_function(0x08804020u) && runtime.registered_function(0x08804010u) == &chained_switch_context,
+             "drop_unit_code left the variant or took the host replacement");
+-    require(runtime.restore_retired_unit(0x08804010u) == 15u &&
++    require(runtime.restore_retired_unit(first, last) == 15u &&
+                 runtime.registered_function(0x08804020u) == &chained_same_context &&
+                 runtime.registered_function(0x08804010u) == &chained_switch_context,
+             "The retired unit's own code did not come back around the host replacement");
+-- 
+2.53.0.windows.1
+

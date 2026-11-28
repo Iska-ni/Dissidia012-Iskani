@@ -1,0 +1,331 @@
+# Netcode: what would make online battles better (27 November 2026)
+
+A player suggested doing what co-op mods such as Elden Ring's Seamless Co-op do: hook the game's own
+`sceNetAdhoc` calls and send the packets over a modern library, such as Valve's GameNetworkingSockets, ENet or Steam
+networking with App ID 480. The owner asked whether that would help, and worried that co-op netcode lets the two games
+drift apart by a few frames, which a fighting game cannot allow. This is a read-only study on main de6359ca (v0.8.2
+and later). Nothing was built or run for it. V = seen in code, logs or docs at the place given; I = inferred.
+
+Background: [Communication Mode](communication-mode.md) (the game's own battle exchange, 4.2; replacing it, 11),
+[online, what comes next](online-next.md) (rollback, 5), [online matchmaking](online-matchmaking.md) (the server and
+direct battles, 13; the frames' balance with rollback, 18).
+
+## 0. The short answer
+
+- **The owner is right about the sync model, but the suggestion is about something else.** Netcode has two layers:
+  the *path* (how packets get from one game to the other) and the *sync model* (what is sent, and how the two games
+  agree). The libraries named are path only. None of them makes the games drift apart; that comes from the sync
+  model a game chooses. Changing the path would not loosen the battle's sync, and would not make it feel better.
+- **The port already does the hook.** Since 31 October PortableKit has provided the game's ad hoc calls over the
+  internet (lobby and setup through the server). The game's own battle sync was tried over that path first and then
+  replaced on 1 November, because the PSP's version was built for two consoles in one room (section 2).
+- **The battle already uses fighting-game netcode.** It is rollback, the GGPO model: each game simulates both
+  fighters from both players' inputs, guesses the other's input when it is late, and rewinds when the guess was
+  wrong. Every 10 frames both games compare a check value; any difference ends the battle ("Network sync failed").
+  The two games are never allowed to differ.
+- **What the logs show:** on a 40 ms connection (V, a Steam Deck log, section 3) the battle ran at full speed with
+  no waits and few rewinds. The cost that stands out is the rollback *saves*: 7 to 10 ms of the Deck's 33 ms frame,
+  on every frame, although almost none were used.
+- **A test on 27 November found the worst case (section 3):** when one copy runs slow, the other runs ahead of it,
+  rewinds up to 8 frames over and over and stops at the window's edge, even on a 4 ms home network. The fix slows
+  the faster copy smoothly to the slower one's pace (4.0): with two copies of the game on one PC, one held 13% slow,
+  the faster copy's waits went from about 600 every 30 s to none, and its rewinds from 174 to 19. On the Steam Deck
+  against a PC copy held 13% slow (28 November) the Deck's rewinds went from 41-67 every 30 s to 2-6, with no waits
+  after the first 10 s; with neither slow the battle ran at full speed. A slowed battle's sound still breaks up: a
+  separate fix in PortableKit's sound output (4.0, "Sound below full speed").
+- **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs),
+  save only the frames that run on a guess, stop small stick movements from counting as wrong guesses, then copy only
+  the memory that changed (dirty-page saves). After that, choose input delay against rollback by distance and by
+  device, add IPv6, and add relays nearer the players. Swapping to Valve's library is not recommended (section 5).
+
+## 1. Co-op netcode and fighting-game netcode
+
+| | Co-op mods (Souls-style, general description, I) | The PSP's exchange, and the port's lockstep | The port's rollback (Play online) |
+| --- | --- | --- | --- |
+| What is sent | Each player's position, animation and actions | Each frame's pad input | Each frame's pad input |
+| Who decides | Each game decides for its own player; the other player is shown a little in the past | Both games simulate both players from the same inputs | The same, guessing late inputs and redoing frames |
+| May the games differ? | Yes, a little; small disagreements are smoothed over | No | No; a check every 10 frames ends the battle on any difference |
+| Lag feels like | The other player slides or warps; a hit lands on one screen and misses on the other | The whole game waits, or input feels late by the delay | The other player's moves can jump a frame or a few when corrected |
+
+Co-op games can tolerate a few frames of drift because nothing depends on frame-exact timing. A fighting game
+cannot. That is why the port sends inputs, not positions. Any of the libraries named could carry either kind of data.
+
+## 2. The suggestion against what exists
+
+**Hooking `sceNetAdhoc` and sending its packets over modern sockets: done** (V, [Communication Mode](communication-mode.md)
+10). PortableKit implements adhocctl, PDP, PTP and `sceNetAdhocMatching`. The lobby, challenges, fighter select,
+Group Battle rooms and Communications are the game's own code, over the official server or a hosting player's copy.
+
+**The game's own battle sync over that path: tried, then replaced.** On 31 October two copies fought on the game's
+own per-frame exchange through PortableKit's relay. It worked, but the exchange (main `0x0890D664`, Communication Mode
+4.2, V) sends a 16-bit word per frame: 12 buttons and the left stick as four direction bits, so 8-way movement and no
+right-stick camera. Its input delay is 0 to 2 frames and only ever grows. Above about 100 ms round trip it stalls on
+every frame, and there is no setting for it. On 1 November the port replaced only that one function with its own link
+(full analog, both cameras, input delay set from the round trip, later rollback). Everything around the battle stays
+the game's.
+
+**What each library would add:**
+
+| | What it gives | What the port already has | Worth it? |
+| --- | --- | --- | --- |
+| ENet | Reliable and unreliable UDP channels | Its own UDP input protocol: every packet repeats all inputs the other has not confirmed (up to 64 frames), so a lost packet costs only the wait for the next one (`d012_net.cpp:44-46`, V) | No. ENet has no NAT traversal, and a reliable channel for inputs would only add head-of-line waits |
+| GameNetworkingSockets (open source) | UDP messages, encryption, P2P through ICE (WebRTC's or its own) with a signalling service the game supplies | Its own hole punching: the server introduces the two copies, they send to each other's addresses, and fall back to the server's relay (`d012_net.cpp:48-57`, V) | Not now. ICE would add IPv6 and handle more router types, but you still host the signalling and any relay yourself, and it is a large dependency for Windows, Linux and Android |
+| Steam Datagram Relay (Valve's relay network) | Relays all over the world | One relay, the official server in Mexico City | Not available: only Steam games get it ([GNS readme](https://github.com/ValveSoftware/GameNetworkingSockets)) |
+| Steam App ID 480 | Valve's SDK sample app (Spacewar), meant for testing | - | No. Every player would need Steam running and signed in, 480 is not meant for released software, and it ties a fan port of a Square Enix game to Steam |
+
+Seamless Co-op can use Steam's networking because Elden Ring is a Steam game. Dissidia 012 is not.
+
+## 3. What the logs say
+
+**A direct battle on a short connection** (V; the owner's Steam Deck against another player in Australia, 26
+November, v0.8.2, rollback 7, input delay 1; three battles, each line below a 900-frame report):
+
+| Battle | Round trip (avg, range) | Waits | 900 frames took | Rewinds by then (frames redone, most at once) | A save | A restore |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 39-45 ms, 32-219 | 0 | 30.0-30.4 s | 65 by frame 3,600 (85, 6) | 7.1-7.7 ms | 6.0-6.3 ms |
+| 2 | 39-40 ms, 34-165 | 0 | 30.0-30.2 s | 22 by frame 3,600 (25, 3) | 8.0-8.5 ms | 6.7 ms |
+| 3 | 39-47 ms, 33-219 | 0 | 30.0-30.6 s | 53 by frame 2,700 (73, 6) | 9.4-9.8 ms | 7.3-7.5 ms |
+
+- Full speed and no waits. About one rewind every 50 to 160 frames, mostly 1 frame; the 6-frame ones came with the
+  round-trip spikes of 165-219 ms (Wi-Fi, I).
+- The Deck saved its state on **every** frame: 3,600 saves at about 7.5 ms is about 27 s of work in a 2-minute
+  battle, against about 0.4 s for the 65 restores. A save copies 41 MiB of RAM and 2 MiB of VRAM
+  ([original moves](original-moves.md), the rollback section, V). The cost grew through the session (7.1 to 9.8 ms; I: heat or memory).
+- Each copy's slack was mostly 8-18 ms ("slack 11 ms here, 13 there"; once -104 ms): the other's input usually came before its frame
+  ran (I: so most frames needed no guess, and their saves were never used).
+
+**Longer connections** (V, [online matchmaking](online-matchmaking.md) 18, simulated on one PC): at 120 ms round trip
+each copy went back about 70 times a minute, 1.2-1.5 frames each; at 200 ms about 80 times, 2.3-3.0 frames each.
+Through the server at 579 ms, about 35 times per 30 s, 6 frames each, with waits. Each frame redone costs a whole
+frame of game work (6.5-7.3 ms on this PC, drawing excluded, [performance](performance.md) 1; not measured on the Deck).
+
+**Paths** (V, the server's log checks on 20 and 26 November): 39 of 40 battles, and 27 of 29, stayed direct for the
+whole fight. The few that fell back to the relay were the bad ones: one relayed battle between two US players ran
+at about 70% speed. The link is IPv4 only (`AF_INET` throughout `d012_net.cpp` and `d012_battle_relay.cpp`, V).
+
+**When one copy is slow** (V; the owner's Steam Deck against a test copy on this PC, same home network, 27
+November, rollback 7 on both, input delay 1, battle 341774, both copies' logs). The owner felt bad stutters.
+
+| Copy | 900 frames took | Waited | Held back | Slack here / there | Went back by frame 6,300 (frames redone, most at once) | Game code a frame |
+| --- | --- | --- | --- | --- | --- | --- |
+| Deck (player 0) | 33.1-35.7 s | 2-133 times, up to 2.2 s, longest 273 ms | 532-754 ms | -139 to 77 / 17 to 246 ms | 364 (1,376, 8) | 19 ms, about 11 ms spare |
+| PC (player 1) | 32.9-35.6 s | never | 1-143 ms | 2 to 228 / -170 to 45 ms | 30 (34, 3) | 34 ms, over the 33 ms a frame has |
+
+- The round trip was 4 ms, yet the battle ran at about 88% speed on both copies. The PC copy's game code took
+  about 34 ms a frame, against about 19 ms on the Deck with all its rewinds and saves. It was a scripted test copy,
+  played by a script while the owner played on the Deck. Why it was that slow is not settled (I: Windows giving an
+  unfocused window the CPU's efficiency cores, other work on the PC, or its debug switches). Players' copies can be slow too: a weak laptop or a phone.
+- So the Deck kept running ahead of the PC, every PC input came too late for it, and it went back up to 8 frames
+  and waited whenever it reached the 7-frame window. The PC, behind, hardly ever went back.
+- The frames' balance could not fix it: the copy ahead held a frame back at most 1 ms (`FrameBalance::kMostHold`
+  then; 4.0 changes it), which makes up a speed difference of about 3%. The Deck held back on most frames (754 ms in 900 frames) and stayed
+  ahead. The PC was short by about 5.6 ms a frame.
+
+**Not in any log:** how many frames ran on a guess, which part of the input made a guess wrong, how long a rewind's
+redone frames took, and anything about direct battles on the server (it sees only relayed ones).
+
+## 4. What to do, cheapest first
+
+### 4.0 Follow a slower copy smoothly (built 27-28 November, tested on one PC and on the Steam Deck, not committed)
+
+When one copy cannot keep 30 frames a second, the battle has to run at its speed either way. Before this change the
+faster copy got there in jerks: it ran ahead, redid up to the whole window on every input, and stopped dead at the
+window's edge (section 3, "When one copy is slow"). Now it slows smoothly to the slower copy's pace, and the slower
+copy's inputs come in time again. This also covers players on weaker machines. The sound of a slowed battle still
+breaks up, as it did before this change: see "Sound below full speed" below.
+
+**The change** (`port/host/d012_frame_balance.hpp`). A frame's hold has two parts:
+
+- **The share**, as before: a thirty-second of how far ahead this copy is, but no longer capped at 1 ms.
+- **The follow**, new: each frame it grows by 1/4096 of how far ahead this copy is and forgets 1/2048 of itself,
+  or 1/128 while the two copies are within 5 ms of each other. So it grows while this copy stays ahead, shrinks
+  while it is behind, and settles on what the slower copy lacks a frame.
+
+A frame is held back at most 25 ms (3/4 of a frame); a copy slower than that still meets the window's edge. Without
+the forgetting, both copies could end up holding each other back after one recovered: the model below found both
+copies holding 2 ms a frame, at 94% speed, with neither slow. With the slow forgetting alone, a hitch on each copy as
+a battle started left both holding back a little: the first real battle with neither copy slow ran its first 900
+frames in 31.5 s (about 95% speed) and took a minute and a half to be back to full speed. Hence the faster forgetting
+while level. The link's 900-frame report adds "following the other copy's pace by N ms a frame" when there is any. Small corrections are as before (`hold()` for a gap of 4 ms is
+still 62 µs). Switches: `D012_NET_NO_FOLLOW=1` turns the follow off (the hold as before, at most 1 ms), and the test
+switch `D012_NET_SLOW=MS` makes each battle frame of a copy come MS later, as on a slower machine (5 is about 13%
+slow), so that following can be tried with two copies on one PC.
+
+**Tuned on a model first** (a Python copy of `play_balance` with the rollback window, then the same cases in
+`port/tests/d012_tests.cpp`). One copy 15% slow, window 7, delay 1:
+
+| Rule | 4 ms round trip: waits, guessed frames of 6,000 | 300 ms: waits | One-off 130 ms stall: most hold |
+| --- | --- | --- | --- |
+| Before (1 ms cap) | 5,939, 5,992 | 5,967 | 1 ms |
+| After | 0, 203 (while it learns, about 10 s), then copies about 10 ms apart | 10 | 4.2 ms |
+
+Options that held the share at 1 ms and let only the follow grow swung back and forth, and a faster follow was
+jumpier under jitter. With the chosen rule, 20 ms of jitter at a 120 ms round trip kept the copies within 4 ms of
+each other (3 ms with the old rule).
+
+**Tests** (`test_frame_balance`, all of `d012_tests` pass): the share and the follow on their own (it grows to the
+most while far ahead and goes back to 0 behind); without the follow, the hold is as before (at most 1 ms); a one-off
+stall holds no frame more than 6 ms; a copy 15% slow is followed within 20 s with no waits and fewer than 400
+guessed frames, at about the 5 ms it lacks a frame, and without the follow the same run waits over 3,000 times;
+followed at a 300 ms round trip too; a hitch on each copy at the start, and full speed again within 30 s (this
+one fails without the faster forgetting while level); slow for 10 s then full speed, the follow is unlearned.
+
+**In the game (V, 28 November).** Two copies of the full game on this PC (build `tools/local/port/build-d012-netcode`,
+this worktree on PortableKit e36009b), through `dissidia012-server --loopback`, rollback 7, input delay 1 (auto),
+the Online Lobby route and a scripted fight from both players (about 3,850 to 4,490 frames). Copy 1 leads (player
+0); copy 2 joins and, where marked, runs with `D012_NET_SLOW=5` (about 13% slow). Per 900 frames (30.03 s at full
+speed), the worst window after the first unless said:
+
+| Run | Copy 2 | Follow | 900 frames took | Copy 1 waited | Copy 1 went back by frame 3,600 (frames redone, most at once) | Slack, copy 1 / copy 2 | Follows by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `off1` | slow | off | 34.5-36.0 s | 509-742 times a window, 12.2-17.5 s | 174 (1,293, 8) | -286 to -262 / 333 to 365 ms | - |
+| `on1` | slow | on (slow forgetting only) | 34.5-34.8 s | never | 18, all in the first 30 s (29, 4) | 24-28 / 47-51 ms | 4.8 ms |
+| `on2` | at full speed | on (slow forgetting only) | 31.5 s, then 30.5, 30.3, 30.2, 30.3 | never | 6 (6, 1); copy 2: 50 (63, 5) | 32-34 / 32-34 ms | 0.7, then 0.4, 0.2 ms |
+| `on3` | at full speed | on (final) | 30.8 s, then 30.2, 30.04, 30.04, 30.05 | never | 2 (3, 2); copy 2: 0 | 36 / 29-30 ms | none |
+| `on4` | slow | on (final) | 34.5-34.7 s | never | 19 (33, 4); copy 2: 2 | 28-30 / 46-48 ms | 4.7 ms |
+
+- `off1` is the Steam Deck test again: the fast copy ran about 300 ms ahead, waited at the window's edge on most
+  frames and went back up to 8 frames over and over, while the slow copy never waited.
+- With the follow, the fast copy held each frame back the 4.7 to 4.8 ms the slow one lacked, never waited, and went
+  back a few frames only while it learned. A slow copy still makes the battle slow (34.5 s for 900 frames); now it is
+  steady.
+- `on2` found the start-of-battle hitch above; `on3` is the same battle with the faster forgetting.
+- Every run stayed in step to its end (the check values agreed). Sound was off in all of them.
+
+**On the Steam Deck (V, 28 November).** The owner played Jecht on the Deck's test install against one PC copy
+playing Lightning by script, over the home network (4 ms round trip, direct, rollback 7, input delay 1), the Deck
+hosting. Both sides built from this change: the Deck's Linux build (WSL, same port tree and game code, online hash
+`c63d83f5…`; its PortableKit also had the menu fix 4f5dc41) and the PC build above. Round 1 held the PC copy 5 ms
+a frame slow (`D012_NET_SLOW=5`), the case of 27 November; round 2 had neither slow. The Deck's side, per 900 frames:
+
+| Battle | 900 frames took | Deck waited | Deck went back (frames redone) | Deck held back |
+| --- | --- | --- | --- | --- |
+| 27 Nov, before this change, PC copy slow by accident | 33.1-35.7 s | 2-133 times a window, up to 2.2 s | 41-67 times a window (160-268), up to 8 at once | 0.5-0.8 s a window (the 1 ms cap) |
+| Round 1, PC copy 5 ms slow | 35.1 s, then 34.5 s | 8 times (339 ms, the longest 245 ms) while it learned, then never | 11 (24) in the first window, up to 8 at once; then 2-6 (2-7) a window | 4.7-4.8 ms a frame |
+| Round 2, neither slow | 30.02-30.04 s | never | 1-6 a window, one frame each | 4-24 ms a window |
+
+- Round 1 ran at 86-88% speed every second of the battle, with no slow seconds beyond that. The owner: "steady slow
+  motion, not jumps", but "all audio stutters with the slow down, very disorientating" (next paragraph).
+- Round 2 ran at 100% every second but the battle's opening one. The owner: "feels okay, sound is fine, felt some
+  minor hiccups". One-frame rewinds and a round trip that rose to 178 ms once (Wi-Fi) are the likely hiccups (I).
+- Both battles stayed in step to their end. The PC copy ran from C: at high priority, sound off.
+
+**Sound below full speed (found 28 November, not part of this change).** The game makes sound only as fast as it
+runs, and PortableKit's sound output (`host/audio/audio_sink.cpp`) hands the device 44,100 frames a second
+whatever the game's speed. At 87% the game is about 5,700 frames short each second, so the ring runs dry about three
+times a second; each time a producer restarts 2,048 frames (46 ms) ahead, with a short fade at each end (I, from the
+code and the owner's report; not traced). Any battle below full speed sounds like this, with or without the follow:
+on 27 November the Deck's battle ran at about 88% too. Two ways to fix it, both in PortableKit: play the sound at
+the game's pace (SDL3's `SDL_SetAudioStreamFrequencyRatio`, steered by how full the ring is), which keeps it
+continuous but lowers its pitch with the speed (about two semitones at 87%); or stretch it to length keeping its
+pitch, as PCSX2 and Dolphin do, which sounds better but is more work (no library the port ships does it).
+
+**Not verified.** Lockstep battles (hosted or joined sessions use the same hold); a watched battle (watchers keep
+their own 1 ms hold, so a battle slowed this way may still make its watchers wait); the Deck as the slower copy;
+two machines over the internet.
+
+### 4.1 Log what is missing (small, port only)
+
+Add to the link's 900-frame report: frames that ran on a guess, wrong guesses split by what differed (buttons, left
+stick, right stick, mouse), time spent redoing frames, and frames whose work went over 33 ms. Optionally, one line of
+numbers at the end of each battle sent to the server (round trip, rewinds, waits, platform; no addresses), so direct
+battles show up in its log too. That part needs a server deploy and a release. Every step below can then be checked
+against real players' numbers rather than guesses.
+
+### 4.2 Save only the frames that run on a guess (small, port only)
+
+Today `comm_battle::before_dispatch` (`d012_comm_battle.cpp:794-806`) saves before every battle frame. A rewind only
+ever goes back to a frame whose guess was wrong (`take_wrong_guess`), and a frame can only be guessed if the other's
+input for it had not come when it ran. The count of the other's frames held (`their_count`) only grows. So a frame
+whose input is already in when it starts can never be rewound to, and its save can be skipped. Before saving, take in
+waiting packets and skip the save when the other's input for that frame is already held. Frames redone after a
+rewind follow the same rule.
+
+On connections like section 3's this should remove most saves, which is most of the 7-10 ms on the Deck (I; 4.1's
+count of guessed frames confirms it). On long connections, where nearly every frame is guessed, it saves little;
+4.4 covers that. Test: the `D012_ROLLBACK_TEST` soak and two copies under `D012_NET_SIM` at 40, 120 and 200 ms, all in
+step, and the saves counted.
+
+### 4.3 Fewer wrong guesses (small, port only)
+
+The guess is "the same input as last frame", and inputs are compared byte for byte, including both sticks at full
+resolution and the mouse (`same_input`, `d012_net.cpp:971-976`, V). [Online, what comes next](online-next.md) 5.5 and
+5.8 already found that a moving stick is a wrong guess nearly every frame it moves. A resting stick that jitters by one
+step counts too (I). Plan piece 7 (stick quantising) was never built. Two options:
+
+- Send a stick inside its dead zone as exactly centre, on both copies. The battle cannot tell the difference, so it
+  costs nothing in feel. The port's analog walking and camera dead zones decide where "inside" is.
+- Round the sticks to fewer steps, if 4.1 shows moving sticks are most of the wrong guesses. This changes feel
+  slightly, so try it carefully.
+
+The value must be rounded where it is read (`sample_mine`), so this copy uses exactly what it sends. This matters
+most on long connections; at 40 ms there were few rewinds anyway.
+
+### 4.4 Copy only the memory that changed (medium, PortableKit)
+
+In a recorded battle a frame changes a median of 29 of 512 pages of 64 KiB (V, [online, what comes next](online-next.md) 5.3),
+so about 2 MiB, against 43 MiB copied today. Restores shrink in the same way. This was plan piece 8 and was never
+built. Windows has write watches (`VirtualAlloc` with `MEM_WRITE_WATCH`, then `GetWriteWatch`), which means
+allocating guest RAM that way. Linux has soft-dirty page bits. Android kernels may lack them; there, keep full copies
+or protect pages and catch the first write. This is the fix for long connections and slower devices.
+
+### 4.5 Input delay against rollback, by distance and device (small to medium)
+
+With rollback on, the automatic delay is 1 frame for any round trip under about 440 ms (`delay_for` less the window,
+`d012_net.cpp:1171-1174` and `:1278-1279`, V). At 200 ms that means redoing 2-3 frames about 80 times a minute
+(section 3). A Deck or phone may not have time for that within 33 ms (I). Each copy could measure its own save and frame
+cost, send it in HELLO, and the leading copy could keep the window to what the slower device can redo, putting the
+rest into delay. For example, 2 frames of delay at 200 ms would roughly halve the frames redone (I).
+
+Also: the Network page has no rollback row; it is a settings.ini key only (planned in [online, what comes next](online-next.md)
+5.8, not built). A row (Rollback: On / Off) would let players who prefer the lockstep's feel choose it.
+
+### 4.6 The path (medium)
+
+- **IPv6.** Players behind a provider's shared address (carrier-grade NAT, common on mobile) often have IPv6, which
+  needs no hole punching. Add IPv6 addresses to ASK and INTRO, and try them along with the IPv4 ones.
+- **Relays nearer the players.** The relay only forwards datagrams, so it could run on small machines in a few
+  regions (for example US East, Europe, Oceania; about US$5-6 a month each), with the server picking the one nearest
+  both fighters. Only a few percent of battles use the relay, but they are the worst ones.
+- Only if 4.1 shows many failed direct paths: GameNetworkingSockets' ICE, with the official server as its signalling
+  service, in place of the port's hole punching. IPv6 in the port's own code is smaller and should come first.
+
+### 4.7 Smaller
+
+- Send each INPUT twice a few ms apart, so a single lost packet costs nothing. Worth it only if 4.1 shows loss, not
+  delay, behind the rewinds. The cost is about 30 more small packets a second.
+
+## 5. What not to do
+
+- **Go back to the game's own battle exchange.** It is the literal version of the suggestion, and it brings back the
+  8-way stick, no camera stick, and stalls above about 100 ms (section 2).
+- **Swap the battle link to ENet or GameNetworkingSockets for speed.** The battle's packets would take the same path
+  at the same speed. The time goes into the sync model's work (saves, redone frames) and into the distance, not into
+  the socket code.
+- **Steam networking or App ID 480** (section 2).
+
+## 6. Radmin
+
+Players say Radmin VPN games feel better. Two things differ, and the logs can tell which matters:
+
+1. **The sync model.** A Radmin game is a hosted or joined session, and those run the lockstep by default (rollback
+   is on only through Play online; `rollback_for`, `d012_net.cpp:1722`, V). Nothing on screen is ever corrected; the
+   cost is a frame or two more input delay (at least 2 frames). Some players prefer that.
+2. **The path.** Radmin uses its own network between the two PCs. Play online's lobby and any relayed battle go
+   through Mexico City, and the hole punching fails for some routers.
+
+The frames' balance fault that made Play online worse as a battle went on was fixed in v0.8.0 (V, `45fa93fb` is in
+the v0.8.0 tag). To settle the rest, ask a Radmin player for two `data/logs/D012Native.log` files against the same
+opponent, one battle over Radmin and one through Play online. The `[battle-net]` and `[comm-battle]` lines give the
+round trip, waits, rewinds and save cost of each.
+
+## 7. Sources
+
+- GameNetworkingSockets: [the project](https://github.com/ValveSoftware/GameNetworkingSockets) (P2P through ICE with a
+  signalling service you supply; Steam's authentication, signalling and SDR relay are Steam only), and
+  [a write-up of the P2P release](https://www.gamingonlinux.com/2020/09/valve-update-open-source-gamenetworkingsockets-with-p2p-connections/page=1/).
+- Steam App ID 480: [Steamworks, the SpaceWar example application](https://partner.steamgames.com/doc/sdk/api/example).
+- Rollback saving only some frames, as another library offers: [Fortress Rollback (a GGRS fork) migration notes](https://wallstop.github.io/fortress-rollback/migration/)
+  (`SaveMode::Sparse`).
+- The port: `port/host/d012_net.cpp`, `d012_comm_battle.cpp`, PortableKit `host/snapshot.cpp`; the Deck log from
+  26 November (owner's battles, read over ssh at the time).

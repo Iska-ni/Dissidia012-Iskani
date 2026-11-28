@@ -1,7 +1,7 @@
-From f50cbbf15b0ca8a46925d33533ff437792d82958 Mon Sep 17 00:00:00 2001
+From 19df5abd84e232351e882e4b7b5ca2dc1779d6fb Mon Sep 17 00:00:00 2001
 From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 19:21:09 +1030
-Subject: [PATCH] Menu: a game's rows on the Controls page
+Subject: [PATCH 130/133] Menu: a game's rows on the Controls page
 
 ui::add_controls_rows, like add_menu_rows, add_network_rows and
 add_system_rows: a port's own settings about how its game is played, drawn

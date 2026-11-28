@@ -5,6 +5,25 @@ Players, each with their own copy of the port, fight over the internet in the ga
 Windows, Linux (Steam Deck) and Android copies play each other. **Experimental:** the details may change. How it
 works: [Communication Mode](communication-mode.md) and [online matchmaking](online-matchmaking.md).
 
+## Your first online battle
+
+1. **Install the game** as in the README's [Download](../../README.md#download) table. Use the newest release:
+   online, everyone has to be on the same version. The menu's **System** page shows yours.
+2. **Find someone to play.** Ask on the [Discord server](https://discord.gg/9GrbdQwPbS), or look for a lobby with
+   players in it (step 4).
+3. **Go online.** On the game's main menu, choose **Communications Mode**, then **Online Lobby**. The game asks how
+   you want to play: choose **Play Online**. Nothing else to set up.
+4. **Meet in a lobby.** Both of you pick the same lobby, for example 1 Cornelia. The list shows how many players are
+   in each.
+5. **Challenge.** The other player's Friend Card appears in the lobby. One of you selects it and chooses
+   **Battle Request [1-on-1]**; the other answers **YES**. Both pick a fighter, and the player with the **HOST**
+   badge chooses **Enter Battle**.
+
+Pictures of each screen are in [Then, in the game](#then-in-the-game). If something does not work, see
+[If something goes wrong](#if-something-goes-wrong).
+
+## Other ways to play together
+
 There are three ways to go online:
 - **Play Online**: through the game's server. Nothing to set up and no address to send: everyone on the same release
   meets in the game's lobbies.

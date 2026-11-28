@@ -6,6 +6,7 @@
 #include "d012_bloom.hpp"
 #include "d012_camera.hpp"
 #include "d012_comm_battle.hpp"
+#include "d012_data_install.hpp"
 #include "d012_dialogs.hpp"
 #include "d012_disc_mod.hpp"
 #include "d012_discord.hpp"
@@ -13,6 +14,7 @@
 #include "d012_dlc_packs.hpp"
 #include "d012_hle.hpp"
 #include "d012_input.hpp"
+#include "d012_jecht_timing.hpp"
 #include "d012_math_check.hpp"
 #include "d012_model_memory.hpp"
 #include "d012_mod_abilities.hpp"
@@ -99,6 +101,9 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     // for the game's own disc.
     if (!portablekit::patched::active()) model_memory::reserve();
     register_suppreacc(hle);
+    // The game's Data Install, off: an install on the memory stick left
+    // unread, and choosing it answered with a notice (d012_data_install.cpp).
+    data_install::install(hle);
 
     // The development kit's GPI switches; a retail console reads 0. The game
     // reads them once at boot (main:0x08860D94).
@@ -169,6 +174,8 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     android_import::install(hle);
     // The Discord status (d012_discord.cpp).
     discord::install(hle);
+    // Jecht timing (d012_jecht_timing.cpp): reads the pad the game read, so after the other wrappers.
+    jecht_timing::install(hle);
     dialogs::install(hle);
     // A refused replay's message, over the save utility's status
     // (d012_replay.cpp; not with D012_REPLAY_TRACK=0).

@@ -53,6 +53,29 @@ bool prepare_at_start(portablekit::install::InstallerUi *ui, const std::filesyst
 }
 #endif
 
+#if defined(D012_INSTALLER_BUILD)
+#include "d012_mod_code.hpp"
+
+namespace {
+
+// Each system's own step before the game starts (the game's code made or
+// checked), then a disc mod's learned code compiled (d012_mod_code.cpp).
+bool prepare_game(portablekit::install::InstallerUi *ui, const std::filesystem::path &executable,
+                  const std::filesystem::path &disc_image) {
+#if defined(PORTABLEKIT_ANDROID_APP)
+    if (!d012::device_compile::prepare(ui, executable, disc_image)) return false;
+#elif defined(__linux__)
+    if (!d012::update_install::prepare_after_update(ui, executable, disc_image)) return false;
+#elif defined(_WIN32)
+    if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
+#endif
+    d012::mod_code::prepare(ui);
+    return true;
+}
+
+} // namespace
+#endif
+
 #include <cstddef>
 
 // The menu's faces, compiled in by port/CMakeLists.txt from fonts/.
@@ -328,16 +351,16 @@ const GameProfile &game() {
 #if defined(PORTABLEKIT_ANDROID_APP) && defined(D012_INSTALLER_BUILD)
         // The player's app makes the game's code on the phone from the disc
         // (d012_device_compile.cpp).
-        .prepare_game = &d012::device_compile::prepare,
+        .prepare_game = &prepare_game,
 #elif defined(__linux__) && defined(D012_INSTALLER_BUILD)
         // A copy the Linux setup installed makes the game's code itself after
         // an update from the menu (d012_update_install.cpp).
-        .prepare_game = &d012::update_install::prepare_after_update,
+        .prepare_game = &prepare_game,
 #elif defined(_WIN32) && defined(D012_INSTALLER_BUILD)
         // A copy without its game code (the release's zip started by itself,
         // or a setup whose compile failed) makes it on the setup's screens
         // (d012_game_code.cpp).
-        .prepare_game = &d012::game_code::prepare_at_start,
+        .prepare_game = &prepare_game,
 #endif
         // A modded disc, switched on on the System page (d012_disc_mod.cpp).
         // After prepare_game, as GameProfile declares them: GCC refuses

@@ -69,6 +69,7 @@ used or shipped.
 | 10 Skills | on | no code: Story Mode's Skills on two pages of five, L2 or R2 to turn the page ([10 Skills](#10-skills-two-pages)) | the world map's and a gateway's Skill bar, both pages, a save and a reload |
 | Infinite HP, Max HP 999,999, Bravery 9,999, Infinite EX, Infinite Assist, Level 100 | on | 32 bits in the player's status block, `+0x08`, `+0x0C`, `+0x14`, `+0x18`, `+0x1C`, `+0x00` ([the fighters](#the-battle-cheats-and-the-fighters)) | HP stayed at 1242 through a 755-damage HP attack (0 without the cheat); HP 999999; Bravery 9999; Enter EX Mode offered; the Assist gauge full with Use Assist offered; Lv100 |
 | Opponent: Bravery 0, Max HP 100, No EX, No Assist | on | the opponent's, `+0x14`, `+0x0C`, `+0x18`, `+0x1C` | Bravery 0 and a Break; max HP 100; against a Very High CPU, its EX and Assist gauges stayed empty (without the cheats it filled both and entered EX Mode) |
+| Jecht timing | on | no code: the port reads Jecht's attacks and shows when to press, in lines with the battle's command guide ([Jecht timing](jecht-timing.md)) | the lines during a punch, an on-time press and an early one, under the game's own lines; none during a wind-up; hidden while paused; the live counter yellow, green, red and stopped at a press |
 | Opponent: Defeat with Select | on | the opponent's `+0x08` = 999,999 while Select is held (a joker line) | the opponent falls at once |
 
 **Level 100 is a real level-up.** It sets the level of the fighter in battle, and the game makes that the character's level: after the cheat is turned off, Customization still shows Lv100 with 1,969,359 EXP and HP 6,999, and the game keeps it when it saves.
@@ -373,6 +374,7 @@ Linux, the Steam Deck and Android.
 | `D012_TRACE_SKILLS=1` | The Skill list's changes and the page turns ([10 Skills](#10-skills-two-pages)); `=2` the Skill bar's states and L2/R2 too |
 | `D012_TEST_SKILLS=ID,...`, `D012_TEST_SKILLS_OTHER=ID,...` | Those Skills on the page on screen and on the other page, when the world map or a gateway first lists them |
 | `D012_SKILL_PAGE_FRAMES=<n>` | Frames for each half of a page turn (8) |
+| `D012_TRACE_JECHT=1` | Jecht's attack, frame, charge and buttons each update, and each follow-up the game asks about ([Jecht timing](jecht-timing.md)) |
 
 ## Verified (6 November 2026, Windows, clang build, USA disc)
 

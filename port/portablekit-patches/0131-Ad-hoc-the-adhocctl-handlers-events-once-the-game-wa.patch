@@ -1,7 +1,8 @@
-From ca5656dd645cd2b32061ddba0fb2b084882cb870 Mon Sep 17 00:00:00 2001
+From c9d5fdeeee8f08ec910978fa3e96fde8091f3abc Mon Sep 17 00:00:00 2001
 From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
 Date: Sat, 28 Nov 2026 10:56:50 +1030
-Subject: [PATCH] Ad hoc: the adhocctl handlers' events once the game waits
+Subject: [PATCH 131/133] Ad hoc: the adhocctl handlers' events once the game
+ waits
 
 On a PSP the adhocctl handlers run on the library's own thread, so a
 game's thread meets their events only once it waits. PortableKit ran them

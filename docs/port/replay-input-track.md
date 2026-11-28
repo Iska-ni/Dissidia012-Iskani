@@ -497,7 +497,7 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      object. `RawPad_inject` is a near miss.
    - The four-bit rule was checked in step 2 (4.2).
 2. **Record and save, no playback. Done 27 November** (build `tools/local/port/build-d012-replay`, PortableKit
-   patch 0127, branch `replay-track`):
+   patch 0129, branch `replay-track`):
    - PortableKit: the three hook points, removing a file with its list entry, and the list's names. In
      `savedata_tests`: a renamed file with data added; the replaced file and its entry gone once `PARAM.SFO` is
      written; the load of a named file; a file not listed is not read; a refusal gives `0x80110306`; and with no
@@ -730,7 +730,7 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
    Linux build too.
    - **The owner's choices (27 November).** A Controls row to turn the analog walk off, effective from the next
      battle; online, each player's own choice moves their own fighter; the track with no row, always on. Built as
-     `analog-movement.md` 8.10 says (PortableKit patch 0128 adds the Controls page's hook).
+     `analog-movement.md` 8.10 says (PortableKit patch 0130 adds the Controls page's hook).
    - **Seen (V), 27 November.** Windows, clang, data `build/port/data-replay-step8` (a copy of the step 7 data),
      neither `D012_SMOOTH_STICK_BATTLE` nor `D012_REPLAY_TRACK` set; scripts and logs in `build/port/replay-step8`:
      - Controls shows Battle > Analog movement in battle, On, with its description.

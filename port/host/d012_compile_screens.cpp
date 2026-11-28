@@ -25,15 +25,13 @@ namespace {
 
 namespace install = portablekit::install;
 
-// The heading under the title while the compile runs.
-constexpr const char *kStage = "Compiling the game's code";
 // What Cancel does, under it: the parts made stay in the cache.
 constexpr const char *kCancelNote = "Cancelling keeps the parts made so far: the next start goes on from them.";
 
 } // namespace
 
 Result run(install::InstallerUi *given, const std::string &title,
-           const std::function<int(install::InstallerUi *ui, const Hooks &hooks)> &compile) {
+           const std::function<int(install::InstallerUi *ui, const Hooks &hooks)> &compile, const std::string &stage) {
     std::unique_ptr<install::InstallerUi> own;
     if (given == nullptr) own = install::make_installer_ui();
     install::InstallerUi *ui = given != nullptr ? given : own.get();
@@ -51,7 +49,7 @@ Result run(install::InstallerUi *given, const std::string &title,
             last = message;
             if (ui == nullptr || cancelled) return;
             try {
-                ui->progress(kStage, percent, 100u);
+                ui->progress(stage, percent, 100u);
             } catch (const install::InstallCancelled &) {
                 cancelled = true;
             } catch (...) {
