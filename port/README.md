@@ -342,6 +342,7 @@ fresh clone of `33800c4`, apply them with `git checkout -b dissidia 33800c4` and
 | 0128 | `ui::add_controls_rows`: a port's own rows on the menu's Controls page, after the gamepad's rows and before the player's name, as `add_menu_rows` does for Video | Dissidia's Analog movement in battle row belongs with the controls |
 | 0129 | The adhocctl handlers' events are queued and given at a vblank once no thread of the game runs (or after 250 ms); `sceNetAdhocctlDisconnect` gives its disconnect event even out of a group; `sceNetAdhocctlTerm` drops the queue | Given at the return of the game's own call, an event came before the game marked what it waited for: a white screen after "The match was canceled." and both copies held on "Preparing for online battle" |
 | 0130 | The menu's decoded setting pictures (`GameProfile::setting_pictures`) kept in a deque, so a picture decoded later leaves the ones returned before in place | The first time Bloom's row showed its pictures, the Off picture's pointer was left on freed memory: a crash in the present thread's ImGui draw on Linux (the Steam Deck) |
+| 0131 | A disabled row's note is drawn in the row only when it starts clear of the label; the side panel has it either way | On the Controls page "Right stick is not the D-pad" was drawn over "Right stick D-pad point" |
 
 Patches 0012 and 0013 were made on a separate worktree branch during the recompiled-build work and merged onto
 `dissidia` on 18 October 2026; patches 0014 and 0015 followed the same day (bring-up log, section "Stencil"), and

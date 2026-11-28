@@ -1,0 +1,65 @@
+From 11858994cde49e49c0b04dc1da72d1c50bc30e5b Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:43:36 +1030
+Subject: [PATCH] Menu: a disabled row's note only where it fits
+
+A disabled row draws its note (why it is off) left of its value. On a
+slider row, whose bar takes much of the width, a long note ran over the
+row's label: "Right stick is not the D-pad" over "Right stick D-pad point"
+on the Controls page at a 960-wide window. The note is now left out of the
+row when it would start within 6 points of the label's end; the side
+panel's description carries it either way.
+
+Seen with Dissidia 012 on Windows: that row reads clean, and short notes
+("Mouse is off" on the mouse rows) still show.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/ui/widgets.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/host/ui/widgets.cpp b/host/ui/widgets.cpp
+index bda3f46..64953e9 100644
+--- a/host/ui/widgets.cpp
++++ b/host/ui/widgets.cpp
+@@ -109,6 +109,7 @@ void draw_triangle(ImDrawList *draw, ImVec2 center, float size, bool right, ImU3
+ struct Row {
+     ImVec2 min;
+     ImVec2 max;
++    float label_right{};  // where the row's label ends
+     bool pressed{};
+     bool focused{};
+     bool hovered{};
+@@ -151,6 +152,7 @@ Row row(const char *label, const RowOptions &options, ImU32 color = colors::kTex
+     const float text_y = result.min.y + (height - font()) * 0.5f;
+     const ImU32 ink = options.disabled ? colors::kTextDisabled : result.focused ? colors::kHeading : color;
+     draw->AddText({result.min.x + px(24.0f), text_y}, ink, label, shown_end(label));
++    result.label_right = result.min.x + px(24.0f) + ImGui::CalcTextSize(label, shown_end(label)).x;
+     if (result.focused || (result.hovered && Layer::get().description().empty())) {
+         std::string description = options.description;
+         if (!options.note.empty()) description += (description.empty() ? "" : "\n") + options.note;
+@@ -160,7 +162,9 @@ Row row(const char *label, const RowOptions &options, ImU32 color = colors::kTex
+     return result;
+ }
+ 
+-// Draws `value` right-aligned in the row, with the note to its left.
++// Draws `value` right-aligned in the row, with the note to its left when it
++// fits after the label (a slider's bar leaves little room); the side panel's
++// description has the note either way.
+ float draw_value(const Row &r, const std::string &value, const RowOptions &options, float right_inset,
+                  ImU32 color) {
+     ImDrawList *draw = ImGui::GetWindowDrawList();
+@@ -171,7 +175,9 @@ float draw_value(const Row &r, const std::string &value, const RowOptions &optio
+     if (!options.note.empty() && options.disabled) {
+         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.78f);
+         const float note_width = ImGui::CalcTextSize(options.note.c_str()).x;
+-        draw->AddText({x - px(18.0f) - note_width, text_y + font() * 0.15f}, colors::kTextDim, options.note.c_str());
++        const float note_x = x - px(18.0f) - note_width;
++        if (note_x >= r.label_right + px(6.0f))
++            draw->AddText({note_x, text_y + font() * 0.15f}, colors::kTextDim, options.note.c_str());
+         ImGui::PopFont();
+     }
+     return x;
+-- 
+2.53.0.windows.1
+
