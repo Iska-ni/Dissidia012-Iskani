@@ -37,7 +37,8 @@ direct battles, 13; the frames' balance with rollback, 18).
 - **Saves (4.2, built 28 November):** a frame whose input from the other copy has already come is no longer saved,
   since it never runs on a guess. At 40 ms 88-96% of saves went (a save is about 4.9 ms on this PC, 7-10 ms on the Deck);
   at 120-200 ms almost every frame runs on a guess and is still saved. On the Steam Deck over the home network it
-  saved nothing at all once the battle was steady. The same work found rewinds made for nothing
+  saved nothing at all once the battle was steady, and about 7% of frames in a second battle whose round trip had
+  peaks near 170 ms (29 November). The same work found rewinds made for nothing
   after a stale guess, and fixed them (at 200 ms about one rewind in six).
 - **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs),
   save only the frames that run on a guess (built, 4.2), stop small stick movements from counting as wrong guesses,
@@ -238,7 +239,7 @@ numbers at the end of each battle sent to the server (round trip, rewinds, waits
 battles show up in its log too. That part needs a server deploy and a release. Every step below can then be checked
 against real players' numbers rather than guesses.
 
-### 4.2 Save only the frames that run on a guess (built 28 November, tested on one PC and on the Steam Deck, not committed)
+### 4.2 Save only the frames that run on a guess (built 28 November, committed 29 November on its branch; tested on one PC and on the Steam Deck)
 
 Before this change `comm_battle::before_dispatch` saved the whole state before every battle frame. A rewind only
 ever goes back to a frame whose guess was wrong (`take_wrong_guess`), and a frame runs on a guess only if the other's
@@ -317,11 +318,36 @@ menu fix 4f5dc41) and the PC build above. Per 900 frames:
 - Once the battle was steady, every frame on both copies began with the other's input in, so neither saved anything:
   on the Deck that is the 5.5 ms a save costs, on every frame, given back.
 - The first 900 frames were slow because of the PC copy, not the link. In its first 20 seconds it stopped five times
-  for 474-499 ms, each time waiting on its drawing thread (a new program build, so its saved drawing data likely did
-  not match: I), and the Deck waited for it. The Deck followed and caught up, and from frame 900 both ran at full
-  speed.
+  for 474-499 ms, each time waiting on its drawing thread, and the Deck waited for it. The Deck followed and caught
+  up, and from frame 900 both ran at full speed.
+- Those five stops were the test's own: each came with a screenshot (`w41` to `w45`) that the script watching for the
+  Deck's challenge was still taking as the battle began (V, the PC log). A screenshot of the 1920x1088 window holds
+  the game for about half a second. The watcher now stops once the battle links.
 - The owner: "It felt a bit stuttery but ultimately, felt like a good recovery. It was the best out of a bad
   situation", and the first 30 seconds were "a great unintended test".
+
+**On the Steam Deck again (V, 29 November)**, after this change was moved onto main 791f524d (the white-screen fix,
+analog movement in battle): the Deck's Linux build D012Native `495ec950`, online hash `4e124c1a…`, the PC copy
+`b2193620`, the same online hash. The owner played Jecht, the PC Lightning by script, the Deck hosting, over the
+home network (direct, rollback 7, input delay 1, analog movement on for both); battle 16005127, 3,787 frames, in step
+to its end (no difference reported, last check at frame 3,210). This time the round trip averaged 7-13 ms, with
+peaks of 169-181 ms in every 30 s.
+
+| Copy | Frames 0-899 | Frames 900-3599 (three stretches) | Frames saved by frame 3,600 (a save) | Went back (frames redone) |
+| --- | --- | --- | --- | --- |
+| Deck (player 0) | 31.6 s; waited 14 times, 387 ms in all, the longest 183 ms; 129 on a guess | 30.04 s each; no waits; 163 on a guess | 318 of 3,637 begun, 183 after frame 900 (5.6 ms) | 11 (26, up to 4) |
+| PC (player 1) | 31.6 s; no waits; 169 on a guess | 30.04 s each; no waits; 172 on a guess | 504 of 3,973, 185 after frame 900 (3.5 ms) | 122 (251, up to 5) |
+
+- From frame 900 about 7% of frames ran on a guess on each copy (the round trip's peaks), and only those were saved:
+  on the Deck about 0.4 ms of saving a frame instead of 5.6 ms. In the battle of 28 November the round trip was a
+  steady 4 ms and nothing was saved after frame 900.
+- The PC went back far more often than the Deck: it guesses the owner's input, which changes often, while the Deck
+  guesses the script's, which holds each move for about a second.
+- The Deck's waits in the first 900 frames came from the PC again: two of the watcher's screenshots landed in the
+  battle's first seconds before it was stopped (each held the PC 464-488 ms; V, the PC log). Rollback covered the
+  first 233 ms of each (7 frames), and the Deck waited for the rest.
+- The Deck's log shows Data Install off, the white-screen fix (`[install] Data Install is off`); the path that showed
+  the white screen (New Game's opening movie) was not played.
 
 ### 4.3 Fewer wrong guesses (small, port only)
 
