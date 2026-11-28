@@ -154,6 +154,20 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
     Quick Battle learned 22 more (4.1 ms a frame); the start after compiled those (26 s, the 51 from the cache) and
     the battle ran every changed unit on a variant, none interpreted, at 3.4 ms. Not run: the Steam Deck, Android,
     online with one copy compiled and the other not.
+    A unit is moved between its codes by its own address range only (PortableKit patch 0128,
+    `Runtime::retire_unit_code`, `restore_retired_unit(first, last)`, `has_retired_code`). The lookups went from one
+    address to a neighbour up to 256 bytes away, to get past a port's replacement, and near a unit's edge that was the
+    next unit. In Emendatus the memory-copy unit (`0x08934040`), which the mod hooks for Aerith's L+R field, was
+    taken as already retired from its neighbour's code, and when the battle ended and the hook came out, giving it
+    back put the neighbour, the overlay loader's unit (`0x08930040`), on the release's code. The mod's loader hook
+    (`0x08933B0C`, which writes its battle hooks after each load of the battle overlay) never ran again, so the L+R
+    field did nothing in any battle loaded after one that used it (Return to Battle Setup, or a Rematch).
+    V (28 November, Windows, the same installer build, Quick Battle of Aerith against an idle player 2 Lightning):
+    before the fix every battle load after a battle that used the field lost the hooks (6 of 6), and the build
+    before 0127 kept them (1 of 1); after it, four battles in one session (the first, one after Return to Battle
+    Setup, a Rematch, one more after Battle Setup) each had the field, the loader hook ran with the battle
+    overlay's number at each load, and the two hooked units went to their variants and back by their own 4096
+    addresses. PortableKit's framework tests pass, with the case in `test_unit_variants`.
 
 Port side (`port/host/d012_disc_mod.cpp`): the System page's rows, `settings.ini`'s `disc_mod.image` and
 `disc_mod.enabled`, and the profile's `patched_disc`. Also changed: `PACKAGE.BIN` is served up to its size on the
@@ -166,8 +180,9 @@ reserve and Bartz's original moves follow (`d012_hle.cpp`, `d012_original_moves_
 cannot be opened leaves the game's own disc, with them.
 
 Test switches: `D012_PATCHED_DISC=<image or .pkdisc>` plays that disc whatever the settings say;
-`D012_NO_PATCHED_DISC=1` plays the game's own; `D012_TRACE_PATCHED=1` logs each changed word that took a unit with
-it, `=2` every changed word, with the nearest function a port registered at or below it (a port's replacement of a
+`D012_NO_PATCHED_DISC=1` plays the game's own; `D012_TRACE_PATCHED=1` logs each unit as it moves between the
+release's code, a compiled variant and the interpreter, `=2` also every changed word, with the nearest function a port
+registered at or below it (a port's replacement of a
 function the patch changes runs instead of the patch's code: check it against the function's size); diagnoses:
 `D012_PATCHED_INTERPRET_ALL=1` (or `main`, `overlays`) runs all of that code under the interpreter, as an emulator
 would, `D012_PATCHED_INTERPRET_RANGE=lo-hi` narrows the executable's part, `D012_PATCHED_COMPARE_VBLANK=1` compares
