@@ -76,7 +76,7 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
 - **Manikin look**: every character the game has a manikin of (all but Chaos and Feral Chaos) has one more look,
   Manikin, after its others: Square on Player Select, Triangle in Customization
   ([notes](docs/port/manikin-look.md)).
-- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, and PPSSPP cheat files
+- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, Jecht timing, and PPSSPP cheat files
   ([below](#cheats)).
 
 ### Music and mods
@@ -510,7 +510,8 @@ Open the menu (Esc, or L3 + R3 on a controller) and go to **Cheats**:
 - **Items:** 99 of every piece of equipment and every accessory, 99 of each Mala Bestia accessory, every
   summonstone with 10 uses, and 10 Skills in Story Mode instead of 5.
 - **Battle:** Infinite HP, Max HP 999,999, Bravery 9,999, Infinite EX, Infinite Assist and Level 100 for you;
-  Bravery 0, Max HP 100, No EX and No Assist for the opponent, and Defeat with Select.
+  Bravery 0, Max HP 100, No EX and No Assist for the opponent, and Defeat with Select. **Jecht timing** shows when
+  to press for Jecht Rush's strong hits.
 - **Use cheats** at the top turns them all off at once.
 - **Online, cheats pause:** in Communication Mode none run. The ones you had on come back on when you leave.
 
@@ -521,6 +522,13 @@ fight with: it stays at level 100 after you turn the cheat off.
 the Moogle shop. A hint by the Skills shows the buttons and the page. A new Skill goes on the other page when the
 one on screen is full. If you turn the cheat off, you keep the page on
 screen. The other page comes back when you turn the cheat on again.
+
+**Jecht timing** helps with Jecht Rush. During each punch, a line at the top left, with the battle's other tips
+such as "EX Core in play", says when to press Bravery for the strong next hit, in milliseconds from the start of the
+punch. After you press, a second line says how early or late you were. A punch has to land for the next hit to come
+out, except in EX Mode, and the line says when one missed. A timer after the time to aim for counts up through
+each punch: yellow while a press would be too early, green when it would be on time, red when it would be too late.
+When you press, it stops at your press.
 
 **PPSSPP cheat files** work too. Put the file in a `Cheats` folder in your memory stick folder's `PSP` folder,
 named after your disc: `data\ms0\PSP\Cheats\ULUS10566.ini` in the install folder (`data/ms0/PSP/Cheats/` on Linux;

@@ -14,6 +14,7 @@
 #include "d012_dlc_packs.hpp"
 #include "d012_hle.hpp"
 #include "d012_input.hpp"
+#include "d012_jecht_timing.hpp"
 #include "d012_math_check.hpp"
 #include "d012_model_memory.hpp"
 #include "d012_mod_abilities.hpp"
@@ -172,6 +173,8 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     android_import::install(hle);
     // The Discord status (d012_discord.cpp).
     discord::install(hle);
+    // Jecht timing (d012_jecht_timing.cpp): reads the pad the game read, so after the other wrappers.
+    jecht_timing::install(hle);
     dialogs::install(hle);
     // A mod's abilities kept out of the save file (d012_mod_abilities.cpp):
     // after the dialogs, so it wraps their save utility polls.
