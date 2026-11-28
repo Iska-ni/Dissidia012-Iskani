@@ -346,8 +346,10 @@ peaks of 169-181 ms in every 30 s.
 - The Deck's waits in the first 900 frames came from the PC again: two of the watcher's screenshots landed in the
   battle's first seconds before it was stopped (each held the PC 464-488 ms; V, the PC log). Rollback covered the
   first 233 ms of each (7 frames), and the Deck waited for the rest.
-- The Deck's log shows Data Install off, the white-screen fix (`[install] Data Install is off`); the path that showed
-  the white screen (New Game's opening movie) was not played.
+- The white screen for good after a lost link (PortableKit patch 0131, from the analog merge; tested on Windows only
+  before): after the battle the owner had the PC's server closed on purpose. The Deck lost the server, left the
+  battle's group, failed to rejoin the lobby, showed the game's own "An error has occurred. (0x80410B0E)" and left
+  ad hoc play (V, the Deck's log), with no white screen. The owner: "no white screen. the fixes all work".
 
 ### 4.3 Fewer wrong guesses (small, port only)
 
