@@ -454,7 +454,10 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
     // Every moving frame, and the first still one after.
     if (!moving && !was_moving) return;
     was_moving = moving;
-    const float sx = ldf(g, src + PAD_STICK), sy = ldf(g, src + PAD_STICK + 4u);
+    // A pad can have no source (an online battle paused): the trace reads none.
+    const bool has_src = (src & 0x1FFFFFFFu) >= 0x08800000u;
+    const float sx = has_src ? ldf(g, src + PAD_STICK) : 0.0f;
+    const float sy = has_src ? ldf(g, src + PAD_STICK + 4u) : 0.0f;
     // The camera-space direction the walk took: the port's stick, or the
     // eight-way bits the function left in the walker's flags.
     float ix = analog.x, iy = analog.y;
@@ -475,7 +478,8 @@ void trace_walk(Guest *g, const CallState &in, bool used, const PadAnalog &analo
                 "heading=%.1f pos=(%.3f,%.3f,%.3f) foe=(%.3f,%.3f,%.3f) walker=%08X "
                 "battle=%08X(%08X,%08X state %u mode %u) clock=%u/%u %s\n",
                 trace_time(), static_cast<unsigned long long>(calls), stick_angle, analog.magnitude, sx, sy,
-                ldf(g, src + PAD_STICK + 12u), used ? "port" : "game", std::atan2(-iy, ix) * kDegrees, ox, oz,
+                has_src ? ldf(g, src + PAD_STICK + 12u) : 0.0f, used ? "port" : "game",
+                std::atan2(-iy, ix) * kDegrees, ox, oz,
                 std::atan2(-oz, ox) * kDegrees, ldf(g, walker + 0x30u), ldf(g, walker + 0x34u),
                 ldf(g, walker + 0x38u), foe ? ldf(g, foe + 0x30u) : 0.0f, foe ? ldf(g, foe + 0x34u) : 0.0f,
                 foe ? ldf(g, foe + 0x38u) : 0.0f, walker, g_ld32(g, 0x089D6A10u),
