@@ -154,6 +154,13 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   Mexico City.
 - [Running a server](run-a-server.md): building `dissidia012-server`, installing it as a service, its options, the
   ban list and the log, and pointing players at it.
+- [Netcode review](netcode-review.md) (27 November 2026): whether co-op style netcode (Valve's GameNetworkingSockets,
+  ENet, Steam) would help, and what would. The port already carries the game's ad hoc calls over the internet, and
+  battles use rollback with checks every 10 frames, so a new library would change only the path. A Steam Deck test
+  showed a slow copy makes the other stutter; the faster copy now follows its pace smoothly (4.0, tested with two
+  copies of the game on one PC, not yet on two machines). Next steps: log the causes of wrong guesses, save only frames that run on a guess, snap resting
+  sticks to centre, copy only the memory that changed, balance delay against rollback by distance and device, IPv6,
+  nearer relays.
 
 ## Texture packs (1 November 2026)
 
