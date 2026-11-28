@@ -94,12 +94,17 @@ if [[ "$unattended" -eq 0 && "$gui" -eq 0 && ! -t 0 ]]; then
 fi
 
 say() { echo "$*"; }
+# zenity reads --text as Pango markup. Text it cannot read shows as the
+# dialog's placeholder ("An error has occurred.") instead, so messages that
+# carry the program's own words (a line such as "[portable] game <data dir>")
+# or a path go out as plain text, and a path inside markup is escaped.
+markup_escape() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 info() {
-    if [[ "$gui" -eq 1 ]]; then zenity --info --title="$title" --width=480 --text="$1" 2>/dev/null
+    if [[ "$gui" -eq 1 ]]; then zenity --info --title="$title" --width=480 --no-markup --text="$1" 2>/dev/null
     else printf '\n%s\n' "$1" >&2; fi
 }
 fail() {
-    if [[ "$gui" -eq 1 ]]; then zenity --error --title="$title" --width=480 --text="$1" 2>/dev/null
+    if [[ "$gui" -eq 1 ]]; then zenity --error --title="$title" --width=480 --no-markup --text="$1" 2>/dev/null
     else printf '\nerror: %s\n' "$1" >&2; fi
     exit 1
 }
@@ -152,7 +157,7 @@ choose_folder() {
         if [[ "$gui" -eq 1 ]]; then
             local answer
             answer="$(zenity --question --title="$title" --width=480 \
-                --text="Install the game in\n\n<b>$dir</b>?" --ok-label="Install here" \
+                --text="Install the game in\n\n<b>$(markup_escape "$dir")</b>?" --ok-label="Install here" \
                 --cancel-label="Cancel" --extra-button="Choose another folder" 2>/dev/null)"
             local code=$?
             if [[ "$answer" == "Choose another folder" ]]; then
@@ -289,11 +294,13 @@ EOF
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$applications" >/dev/null 2>&1
 fi
 
-done_text="$app_name is installed in $dir.
+shown_dir="$dir"
+[[ "$gui" -eq 1 ]] && shown_dir="$(markup_escape "$dir")"
+done_text="$app_name is installed in $shown_dir.
 
 It is in the application menu under Games. To play it in Steam (Gaming Mode on the Steam Deck), right-click it in the menu and choose <b>Add to Steam</b>.
 
-Your saves, settings and mods are in $dir/data. To update, run a newer setup and choose the same folder."
+Your saves, settings and mods are in $shown_dir/data. To update, run a newer setup and choose the same folder."
 if [[ "$unattended" -eq 1 ]]; then
     say "Installed in $dir"
 elif [[ "$gui" -eq 1 ]]; then
