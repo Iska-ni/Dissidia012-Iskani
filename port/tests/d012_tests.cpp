@@ -24,6 +24,7 @@
 #include "d012_original_moves.hpp"
 #include "d012_package_index.hpp"
 #include "d012_replay_track.hpp"
+#include "d012_rollback_ring.hpp"
 #include "d012_skill_pages_rules.hpp"
 #include "d012_summon_slot_rules.hpp"
 #include "d012_update_rules.hpp"
@@ -65,6 +66,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <set>
 #include <memory>
 #include <span>
@@ -1961,6 +1963,163 @@ void test_frame_balance() {
            "frame balance: a copy slow for a while, then followed no more");
 }
 
+// Rollback's saved frames (host/d012_rollback_ring.hpp) in a model of
+// comm_battle's run_ahead and before_dispatch and net's trade_ahead: the other
+// copy's input for each frame comes from 2 frames early to 5 late, a guess is
+// its latest input held, a wrong guess sends the battle back to that frame, and
+// the battle is a hash of every frame's inputs. Time goes by in quarter frames,
+// four to a live frame, and frames run again take one each of the next live
+// frame's (at most three; the frames' balance keeps the two copies level), so
+// inputs also come while frames are run again. `keep_stale`: as before 28 November, a wrong guess noted
+// for a frame still to be run again is kept (trade_ahead now drops it).
+// `skip_also`: a broken rule that also skips every 50th frame's save, which
+// the ring must survive by going back to an earlier one.
+struct RingRun {
+    bool save_all = false;
+    bool skip_also = false;
+    bool keep_stale = false;
+    std::uint64_t saves = 0, skipped = 0, guessed = 0, rollbacks = 0, earlier = 0, too_far = 0;
+    std::uint64_t checked = 0, wrong_states = 0;
+};
+
+void play_ring(RingRun &run) {
+    constexpr std::uint32_t kWindow = 7u, kDelay = 1u, kFrames = 3000u;
+    std::uint64_t seed = 12345u;
+    const auto random = [&seed](std::uint32_t n) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<std::uint32_t>(seed >> 33u) % n;
+    };
+    std::vector<std::uint32_t> real(kFrames), arrives(kFrames);
+    std::uint32_t value = 0;
+    for (std::uint32_t f = 0; f < kFrames; ++f) {
+        if (random(10u) < 3u) value = random(4u);
+        real[f] = value;
+        const std::int64_t ticks = (std::int64_t{f} - 2 + random(8u)) * 4 + random(4u);
+        arrives[f] = static_cast<std::uint32_t>(std::max<std::int64_t>(0, ticks));
+    }
+    const auto mine = [](std::uint32_t f) { return f % 5u; };
+    const auto step = [](std::uint64_t s, std::uint32_t me, std::uint32_t them) {
+        return (s ^ (me * 16u + them + 1u)) * 1099511628211ull;
+    };
+    std::vector<std::uint64_t> truth(kFrames + 1u, 0u);  // the state as each frame begins, on the real inputs
+    for (std::uint32_t f = 0; f < kFrames; ++f)
+        truth[f + 1u] = step(truth[f], f < kDelay ? 0u : mine(f), f < kDelay ? 0u : real[f]);
+
+    d012::comm_battle::RollbackRing<std::uint64_t> ring;
+    ring.resize(kWindow + 4u);
+    std::map<std::uint32_t, std::uint32_t> held, guessed;
+    std::optional<std::uint32_t> wrong;
+    std::uint32_t their_count = kDelay;
+    const auto receive = [&](std::uint32_t now) {
+        for (std::uint32_t f = their_count; f < kFrames && f <= now / 4u + 2u; ++f) {
+            if (held.count(f) != 0u || arrives[f] > now) continue;
+            held[f] = real[f];
+            if (const auto guess = guessed.find(f); guess != guessed.end()) {
+                if (guess->second != real[f]) wrong = std::min(wrong.value_or(f), f);
+                guessed.erase(guess);
+            }
+        }
+        while (held.count(their_count) != 0u) ++their_count;
+    };
+    std::uint64_t state = 0;
+    std::uint32_t frame = 0, rerun_until = 0, now = 0, live = 0;
+    while (frame < kFrames) {
+        // before_dispatch
+        receive(now);
+        const bool in = frame < kDelay || held.count(frame) != 0u;
+        if (!run.save_all && (in || (run.skip_also && frame % 50u == 0u))) {
+            ring.skip(frame);
+            ++run.skipped;
+        } else {
+            ring.save(frame) = state;
+            ++run.saves;
+        }
+        // run_ahead
+        const bool rerun = rerun_until != 0u && frame < rerun_until;
+        if (!rerun) {
+            rerun_until = 0u;
+            receive(now);
+            const std::optional<std::uint32_t> back = wrong;
+            wrong.reset();
+            if (back && *back < frame) {
+                const auto found = ring.find(*back);
+                if (!found) {
+                    ++run.too_far;
+                    return;
+                }
+                if (found->frame != *back) ++run.earlier;
+                ++run.rollbacks;
+                state = *found->state;
+                rerun_until = frame;
+                frame = found->frame;
+                continue;
+            }
+            if (their_count >= frame) {
+                ++run.checked;
+                if (state != truth[frame]) ++run.wrong_states;
+            }
+        }
+        // trade_ahead
+        receive(now);
+        if (rerun && !run.keep_stale && wrong && *wrong >= frame) wrong.reset();
+        std::uint32_t them = 0;
+        if (frame >= kDelay) {
+            if (const auto at = held.find(frame); at != held.end()) {
+                them = at->second;
+            } else {
+                if (const auto latest = held.lower_bound(frame); latest != held.begin()) them = std::prev(latest)->second;
+                guessed[frame] = them;
+                if (!rerun) ++run.guessed;
+            }
+        }
+        state = step(state, frame < kDelay ? 0u : mine(frame), them);
+        ++frame;
+        if (!rerun) live += 4u;
+        now = rerun ? std::min(now + 1u, live + 3u) : live;
+    }
+}
+
+void test_rollback_ring() {
+    using Ring = d012::comm_battle::RollbackRing<std::uint64_t>;
+    Ring ring;
+    ring.resize(4u);
+    ring.save(10u) = 100u;
+    ring.skip(11u);
+    auto found = ring.find(11u);
+    expect(found && found->frame == 10u && *found->state == 100u, "rollback ring: a skipped frame, the save before it");
+    found = ring.find(10u);
+    expect(found && found->frame == 10u, "rollback ring: a saved frame, its own save");
+    ring.skip(14u);  // the slot that held frame 10
+    expect(!ring.find(10u) && !ring.find(14u), "rollback ring: a skip empties the slot; its older frame is never taken");
+    ring.save(13u) = 130u;
+    found = ring.find(14u);
+    expect(found && found->frame == 13u && *found->state == 130u, "rollback ring: the latest save before the frame");
+    expect(!ring.find(12u), "rollback ring: none before the frame");
+
+    RingRun every;
+    every.save_all = true;
+    play_ring(every);
+    RingRun skipping;
+    play_ring(skipping);
+    expect(every.too_far == 0u && every.wrong_states == 0u && every.checked > 300u && every.rollbacks > 100u,
+           "rollback ring model: saving every frame, as before, stays on the real inputs' battle");
+    expect(skipping.too_far == 0u && skipping.earlier == 0u && skipping.wrong_states == 0u &&
+               skipping.rollbacks == every.rollbacks && skipping.checked == every.checked,
+           "rollback ring model: only frames begun without the other's input saved; every go back finds its own");
+    expect(skipping.skipped > 1000u && skipping.saves + skipping.skipped == every.saves,
+           "rollback ring model: the frames whose input was in are not saved");
+    RingRun stale;
+    stale.keep_stale = true;
+    play_ring(stale);
+    expect(stale.earlier > 0u && stale.wrong_states == 0u && stale.rollbacks > skipping.rollbacks,
+           "rollback ring model: a stale wrong guess kept goes back for nothing, to a frame with no save");
+    RingRun broken;
+    broken.skip_also = true;
+    play_ring(broken);
+    expect(broken.too_far == 0u && broken.earlier > 0u && broken.wrong_states == 0u,
+           "rollback ring model: a frame with no save goes back to an earlier one and stays on the real battle");
+}
+
 // The package index and the plan for serving mod files in place of entries
 // (host/d012_package_index.cpp), on a made-up package of four sectors.
 void test_package_index() {
@@ -3143,6 +3302,7 @@ int main(int argc, char **argv) {
     test_online_rules();
     test_dlc_packs();
     test_frame_balance();
+    test_rollback_ring();
     test_summon_slots();
     test_skill_pages();
     test_jecht_timing();

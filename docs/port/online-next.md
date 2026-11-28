@@ -293,7 +293,8 @@ default, is 7 for a battle through the public server (Play online) and off for a
   the earliest such frame. The automatic delay takes the window off what the connection needs, down to 1 frame.
 - **The ring** (`comm_battle::before_dispatch`): as the battle handler (`0x0890D664`) is about to run each frame, the
   whole state is saved into a ring of window + 4 states (PortableKit's runtime pre-dispatch hook), whose buffers are
-  used again.
+  used again. Since 28 November a frame whose input from the other copy has already come is not saved, since it never
+  runs on a guess ([netcode review](netcode-review.md) 4.2, `d012_rollback_ring.hpp`).
 - **Going back** (`comm_battle::after_dispatch`): a live frame that finds a wrong guess asks for the frame to go
   back to and returns at once; right after it returns, before any more game code, that frame's state is restored
   (the hold to real time kept) and simulate-only turns on (PortableKit patch 0092). The game runs those frames

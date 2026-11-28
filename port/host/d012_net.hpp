@@ -151,6 +151,9 @@ Pads exchange_ahead(std::uint64_t frame, const input::Pad &mine, bool rerun, boo
 [[nodiscard]] std::optional<std::uint64_t> take_wrong_guess();
 // The other copy's frames held: every frame below this one is certain.
 [[nodiscard]] std::uint64_t confirmed();
+// Whether the other copy's input for `frame` is in (taking in what has come
+// first), so that the frame will run on it and not on a guess.
+[[nodiscard]] bool input_in(std::uint64_t frame);
 
 // The game's own check value for `frame`, compared with the other copy's.
 // False once the two have differed for some frame.
