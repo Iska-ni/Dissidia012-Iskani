@@ -1588,6 +1588,12 @@ std::pair<Local, Local> trade_ahead(Link &l, std::uint64_t frame, const Local &l
     }
     if (!rerun) send_input(l);
     receive(l, std::chrono::milliseconds(0));
+    // A wrong guess noted for this frame or a later one, while frames are run
+    // again, was a guess of the run being redone: this run decides those
+    // frames' input again, on the real input where it has come. Going back for
+    // it would redo frames for nothing (and to a frame with no save,
+    // d012_rollback_ring.hpp).
+    if (rerun && l.wrong_from && *l.wrong_from >= frame) l.wrong_from.reset();
     const Clock::time_point needed = Clock::now();
     if (!rerun && frame >= l.delay && !l.lost && frame >= l.their_count + window) {
         const auto began = Clock::now();
@@ -2125,6 +2131,15 @@ std::optional<std::uint64_t> take_wrong_guess() {
 }
 
 std::uint64_t confirmed() { return battle_link().their_count; }
+
+// As trade_ahead decides: a frame below the delay runs on no one's input, and
+// one whose input is held runs on it; a lost link guesses nothing either, but
+// says no, so the frame is saved as before.
+bool input_in(std::uint64_t frame) {
+    Link &l = battle_link();
+    receive(l, std::chrono::milliseconds(0));
+    return !l.lost && (frame < l.delay || l.theirs.count(frame) != 0u);
+}
 
 bool check(std::uint64_t frame, std::uint64_t hash) {
     Link &l = battle_link();

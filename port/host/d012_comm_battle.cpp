@@ -41,6 +41,7 @@
 #include "d012_decomp_harness.hpp"
 #include "d012_decomp_pad.hpp"
 #include "d012_net.hpp"
+#include "d012_rollback_ring.hpp"
 #include "d012_source_hash.hpp"
 
 #include "adhoc/session.hpp"
@@ -104,20 +105,21 @@ constexpr std::uint32_t kQuit = 4u;
 
 constexpr std::uint32_t kSelect = 0x0001u;
 
-// Rollback (net::battle::rollback_frames): a state saved as each battle
-// frame's handler is about to run, so the game can go back to a frame whose
-// guessed input was wrong and run on from it again, showing nothing until it
-// is back where it was (ext::set_simulate_only).
+// Rollback (net::battle::rollback_frames): a state saved as a battle frame's
+// handler is about to run, so the game can go back to a frame whose guessed
+// input was wrong and run on from it again, showing nothing until it is back
+// where it was (ext::set_simulate_only). Only frames that may run on a guess
+// are saved (d012_rollback_ring.hpp).
 struct Rollback {
-    struct Saved {
-        std::uint32_t frame = ~0u;
-        std::shared_ptr<portablekit::snapshot::State> state;
-    };
-    std::vector<Saved> ring;
+    RollbackRing<std::shared_ptr<portablekit::snapshot::State>> ring;
     std::optional<std::uint32_t> restore_to;  // asked for by the handler, done after it returns
     std::uint32_t rerun_until = 0;            // the live frame the frames run again lead back to
     std::map<std::uint32_t, std::uint32_t> checks;  // check values by frame, sent once the frame is certain
     std::uint64_t rollbacks = 0, rerun = 0, longest = 0, reported = 0;
+    // Since the battle began: frames saved and not (their other input was in
+    // as they began), live frames that ran on a guess, and goes back that
+    // found no save of their own frame (never expected).
+    std::uint64_t saves = 0, skipped = 0, guessed = 0, earlier = 0;
     std::chrono::steady_clock::time_point reported_at{};
     std::chrono::steady_clock::duration restore_time{}, save_time{};
 };
@@ -281,6 +283,7 @@ void run_ahead(Guest *g, gaddr net, std::uint32_t frame, GuestRegs &out) {
     }
     bool guessed = false;
     const net::battle::Pads pads = net::battle::exchange_ahead(frame, rerun ? input::Pad{} : sample_mine(), rerun, guessed);
+    if (guessed && !rerun) ++r.guessed;
     if (pads.lost) {
         if (pads.left) std::cout << "[comm-battle] this copy's player left the battle at frame " << frame << std::endl;
         else std::cerr << "[comm-battle] the other fighter's copy is gone at frame " << frame << std::endl;
@@ -323,8 +326,11 @@ void run_ahead(Guest *g, gaddr net, std::uint32_t frame, GuestRegs &out) {
                       << std::endl;
         r.reported_at = now;
         std::cout << "[comm-battle] rollback to frame " << frame << ": went back " << r.rollbacks << " times, "
-                  << r.rerun << " frames run again, the most at once " << r.longest << "; a save "
-                  << ms(r.save_time, frame) << " ms, a restore " << ms(r.restore_time, r.rollbacks) << " ms"
+                  << r.rerun << " frames run again, the most at once " << r.longest << "; " << r.guessed
+                  << " frames ran on a guess; saved " << r.saves << " frames, skipped " << r.skipped
+                  << " (the other's input was in), a save " << ms(r.save_time, r.saves) << " ms, "
+                  << ms(r.save_time, frame) << " ms a frame; a restore " << ms(r.restore_time, r.rollbacks) << " ms"
+                  << (r.earlier != 0u ? "; went back to an earlier save " + std::to_string(r.earlier) + " times" : "")
                   << std::endl;
         r.reported = frame;
     }
@@ -809,29 +815,42 @@ void before_dispatch(psprecomp::Runtime &rt, std::uint32_t pc, const psprecomp::
     const std::uint32_t frame = rt.memory().load32(ctx.gpr[4] + kFrame);
     if (frame != state().frame) return;
     Rollback &r = rollback();
-    const std::size_t size = net::battle::rollback_frames() + 4u;
-    if (r.ring.size() != size) r.ring.resize(size);
-    Rollback::Saved &slot = r.ring[frame % size];
+    r.ring.resize(net::battle::rollback_frames() + 4u);
+    // A frame that begins with the other's input in runs on it, never on a
+    // guess, so the game never goes back to it (d012_rollback_ring.hpp).
+    // D012_NET_SAVE_ALL=1 saves every frame, as before (a test switch).
+    static const bool save_all = flag("D012_NET_SAVE_ALL");
+    if (!save_all && net::battle::input_in(frame)) {
+        r.ring.skip(frame);
+        ++r.skipped;
+        return;
+    }
     const auto began = std::chrono::steady_clock::now();
-    portablekit::snapshot::save_into(rt, slot.state);
+    portablekit::snapshot::save_into(rt, r.ring.save(frame));
     r.save_time += std::chrono::steady_clock::now() - began;
-    slot.frame = frame;
+    ++r.saves;
 }
 
 void after_dispatch(psprecomp::Runtime &rt) {
     Rollback &r = rollback();
     if (!r.restore_to) return;
-    const std::uint32_t to = *r.restore_to;
+    std::uint32_t to = *r.restore_to;
     r.restore_to.reset();
-    const auto slot = std::find_if(r.ring.begin(), r.ring.end(), [&](const Rollback::Saved &x) { return x.frame == to; });
-    if (slot == r.ring.end() || !slot->state) {
+    const auto found = r.ring.find(to);
+    if (!found || !*found->state) {
         std::cerr << "[comm-battle] frame " << to << " is too far back to run again; the battles may part"
                   << std::endl;
         r.rerun_until = 0u;
         return;
     }
+    if (found->frame != to) {
+        std::cerr << "[comm-battle] frame " << to << " was not saved; going back to frame " << found->frame
+                  << " instead" << std::endl;
+        ++r.earlier;
+        to = found->frame;
+    }
     const auto began = std::chrono::steady_clock::now();
-    portablekit::snapshot::restore(rt, *slot->state, true);
+    portablekit::snapshot::restore(rt, **found->state, true);
     r.restore_time += std::chrono::steady_clock::now() - began;
     ext::set_simulate_only(true);
     ++r.rollbacks;

@@ -4,7 +4,8 @@ A player suggested doing what co-op mods such as Elden Ring's Seamless Co-op do:
 `sceNetAdhoc` calls and send the packets over a modern library, such as Valve's GameNetworkingSockets, ENet or Steam
 networking with App ID 480. The owner asked whether that would help, and worried that co-op netcode lets the two games
 drift apart by a few frames, which a fighting game cannot allow. This is a read-only study on main de6359ca (v0.8.2
-and later). Nothing was built or run for it. V = seen in code, logs or docs at the place given; I = inferred.
+and later). The study itself built nothing; 4.0 and 4.2 were built afterwards. V = seen in code, logs or docs at
+the place given; I = inferred.
 
 Background: [Communication Mode](communication-mode.md) (the game's own battle exchange, 4.2; replacing it, 11),
 [online, what comes next](online-next.md) (rollback, 5), [online matchmaking](online-matchmaking.md) (the server and
@@ -33,9 +34,14 @@ direct battles, 13; the frames' balance with rollback, 18).
   against a PC copy held 13% slow (28 November) the Deck's rewinds went from 41-67 every 30 s to 2-6, with no waits
   after the first 10 s; with neither slow the battle ran at full speed. A slowed battle's sound still breaks up: a
   separate fix in PortableKit's sound output (4.0, "Sound below full speed").
+- **Saves (4.2, built 28 November):** a frame whose input from the other copy has already come is no longer saved,
+  since it never runs on a guess. At 40 ms 88-96% of saves went (a save is about 4.9 ms on this PC, 7-10 ms on the Deck);
+  at 120-200 ms almost every frame runs on a guess and is still saved. On the Steam Deck over the home network it
+  saved nothing at all once the battle was steady. The same work found rewinds made for nothing
+  after a stale guess, and fixed them (at 200 ms about one rewind in six).
 - **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs),
-  save only the frames that run on a guess, stop small stick movements from counting as wrong guesses, then copy only
-  the memory that changed (dirty-page saves). After that, choose input delay against rollback by distance and by
+  save only the frames that run on a guess (built, 4.2), stop small stick movements from counting as wrong guesses,
+  then copy only the memory that changed (dirty-page saves). After that, choose input delay against rollback by distance and by
   device, add IPv6, and add relays nearer the players. Swapping to Valve's library is not recommended (section 5).
 
 ## 1. Co-op netcode and fighting-game netcode
@@ -121,12 +127,12 @@ November, rollback 7 on both, input delay 1, battle 341774, both copies' logs). 
   then; 4.0 changes it), which makes up a speed difference of about 3%. The Deck held back on most frames (754 ms in 900 frames) and stayed
   ahead. The PC was short by about 5.6 ms a frame.
 
-**Not in any log:** how many frames ran on a guess, which part of the input made a guess wrong, how long a rewind's
-redone frames took, and anything about direct battles on the server (it sees only relayed ones).
+**Not in any log:** how many frames ran on a guess (logged since 4.2), which part of the input made a guess wrong, how
+long a rewind's redone frames took, and anything about direct battles on the server (it sees only relayed ones).
 
 ## 4. What to do, cheapest first
 
-### 4.0 Follow a slower copy smoothly (built 27-28 November, tested on one PC and on the Steam Deck, not committed)
+### 4.0 Follow a slower copy smoothly (built 27-28 November, tested on one PC and on the Steam Deck; on main since 28 November)
 
 When one copy cannot keep 30 frames a second, the battle has to run at its speed either way. Before this change the
 faster copy got there in jerks: it ran ahead, redid up to the whole window on every input, and stopped dead at the
@@ -226,25 +232,96 @@ two machines over the internet.
 
 ### 4.1 Log what is missing (small, port only)
 
-Add to the link's 900-frame report: frames that ran on a guess, wrong guesses split by what differed (buttons, left
+Add to the link's 900-frame report: frames that ran on a guess (in since 4.2), wrong guesses split by what differed (buttons, left
 stick, right stick, mouse), time spent redoing frames, and frames whose work went over 33 ms. Optionally, one line of
 numbers at the end of each battle sent to the server (round trip, rewinds, waits, platform; no addresses), so direct
 battles show up in its log too. That part needs a server deploy and a release. Every step below can then be checked
 against real players' numbers rather than guesses.
 
-### 4.2 Save only the frames that run on a guess (small, port only)
+### 4.2 Save only the frames that run on a guess (built 28 November, tested on one PC and on the Steam Deck, not committed)
 
-Today `comm_battle::before_dispatch` (`d012_comm_battle.cpp:794-806`) saves before every battle frame. A rewind only
-ever goes back to a frame whose guess was wrong (`take_wrong_guess`), and a frame can only be guessed if the other's
-input for it had not come when it ran. The count of the other's frames held (`their_count`) only grows. So a frame
-whose input is already in when it starts can never be rewound to, and its save can be skipped. Before saving, take in
-waiting packets and skip the save when the other's input for that frame is already held. Frames redone after a
-rewind follow the same rule.
+Before this change `comm_battle::before_dispatch` saved the whole state before every battle frame. A rewind only
+ever goes back to a frame whose guess was wrong (`take_wrong_guess`), and a frame runs on a guess only if the other's
+input for it has not come when it runs. So a frame whose input is already in when it starts is never rewound to, and
+its save is never used.
 
-On connections like section 3's this should remove most saves, which is most of the 7-10 ms on the Deck (I; 4.1's
-count of guessed frames confirms it). On long connections, where nearly every frame is guessed, it saves little;
-4.4 covers that. Test: the `D012_ROLLBACK_TEST` soak and two copies under `D012_NET_SIM` at 40, 120 and 200 ms, all in
-step, and the saves counted.
+**The change.**
+- `before_dispatch` first takes in what has come (`net::battle::input_in`) and skips the save of a frame whose input
+  from the other copy is in, or that is below the input delay. Frames redone after a rewind follow the same rule. A
+  skipped frame's slot in the ring is marked as holding nothing (`port/host/d012_rollback_ring.hpp`), so an older
+  frame's state there is never taken for it.
+- A safety net: if the game is ever sent back to a frame with no save, it goes back to the latest earlier frame that
+  has one and runs on from there, which reaches the same place. The log then says "frame N was not saved; going back
+  to frame M instead". After the next fix it should not happen.
+- **A stale wrong guess, found by the first test.** While frames were being redone after a rewind, the other's real
+  input could come for a frame further on, and it was compared with that frame's guess from the run being redone. If
+  they differed the game went back once more, for nothing: the redo was about to run that frame on the real input
+  anyway. Before this change that redid a few frames needlessly. With it, the frame had no save, so the safety net
+  caught it: at 200 ms, 31 and 42 times in the two copies, about one rewind in six. `trade_ahead` now drops a wrong
+  guess noted for the frame being redone or a later one.
+- The rollback report (`[comm-battle] rollback to frame N`) adds the frames that ran on a guess (part of 4.1), the
+  frames saved and skipped, and the save time per save and per frame. `D012_NET_SAVE_ALL=1` saves every frame, as
+  before (a test switch; the two copies need not match).
+
+**Tests** (`test_rollback_ring`, all of `d012_tests` pass): the ring on its own (a skipped frame finds the save before
+it; a skip empties its slot, so the older frame there is never taken); and a model of the battle loop (the other's
+inputs 2 frames early to 5 late, guesses, rewinds, redone frames taking time, the battle a hash of every input).
+Saving only the frames begun without the other's input, every rewind finds its own frame's save and every certain
+frame's state matches a run on the real inputs. With the stale wrong guesses kept, as before, 24 of 512 rewinds find
+no save of their own, as in the game. With every 50th save also skipped by mistake, the safety net keeps the battle
+right. A ring that ignores its "nothing saved" mark fails five of the checks. The model is a copy of the loop, not
+the loop itself. The `D012_ROLLBACK_TEST` soak was not run: it saves and restores the whole game, which this change
+does not touch.
+
+**In the game (V, 28 November).** Two copies of the full game on this PC (build `tools/local/port/build-d012-netcode`,
+main dda648b1 and this change, PortableKit e36009b), through `dissidia012-server --loopback`, rollback 7, input delay 1
+(auto), the Online Lobby route and a scripted fight from both players, each copy holding its packets
+(`D012_NET_SIM`) for the round trip given. By frame 4,500, copy 1 / copy 2:
+
+| Round trip | Frames that ran on a guess | Frames saved (of all begun, redone ones included) | Save time a frame (a save) | Rewinds (frames redone) | In step |
+| --- | --- | --- | --- | --- | --- |
+| 40 ms | 110 / 137 of 4,500 | 162 / 160 of about 4,510 (3.6%) | 0.18 / 0.17 ms (4.9 ms) | 7 / 7 (7 / 7, one frame each) | yes, to its end |
+| 40 ms, again, with the stale-guess fix | 422 / 446 | 541 / 568 of about 4,540 (12%) | 0.6 / 0.7 ms (5.1 / 5.7 ms) | 14 / 15 (20 / 34) | yes, to its end |
+| 120 ms | 4,375 / 4,268 | 4,548 / 4,486 of about 4,860 (92-94%) | 4.4 / 4.3 ms (4.4 / 4.3 ms) | 160 / 168 (188 / 202) | yes, to its end |
+| 200 ms | 4,492 / 4,461 | 4,887 / 4,836 of about 5,120 (95%) | 4.4 / 4.9 ms (4.1 / 4.5 ms) | 174 / 174 (452 / 442) | yes, to its end |
+
+- On a short connection almost every save goes: 96% in the steady 40 ms run, where each copy's slack was 11-14 ms. On this PC a save
+  takes about 4.9 ms, so a frame's saving went from about 4.9 ms to 0.2 ms. The Deck's battles against Australia
+  (section 3) had a slack of 8-18 ms too, so their 7-10 ms a frame should fall to about 0.3 ms (I; on the home network
+  the Deck saved nothing at all once the battle was steady: below).
+- On long connections almost every live frame runs on a guess, so nearly every frame is still saved: about 4.4 ms a
+  frame here. Only the redone frames, whose input has come by then, skip. That cost is 4.4's to cut (copy only what
+  changed) and 4.5's (more delay, fewer guesses).
+- The stale-guess fix: at 200 ms the run before it went back 211 / 229 times and redid 607 / 654 frames; with it,
+  174 / 174 times and 452 / 442 frames. At 120 ms, 182 / 174 (236 / 194) before and 160 / 168 (188 / 202) after, about the same.
+- The second 40 ms run had two stalls on this PC (two 900-frame stretches took 31.2-31.8 s, with waits, and the
+  slack swung to 63 / -36 ms). Most of its guessed frames came in those two stretches (224 / 151 and 78 / 132 of
+  them); in its steady stretches 15-55 frames a stretch ran on a guess, as in the first run.
+- No run printed "not saved" after the fix. One 900-frame stretch in each 120 ms run, and the first in the
+  200 ms run after the fix, took 31.4-31.9 s with a few waits on one copy; the build before the fix did it too (I:
+  this PC; not looked into).
+- Not tried: Android, lockstep (no saves there), watchers (no saves there either), and a long connection with the
+  Deck.
+
+**On the Steam Deck (V, 28 November).** The owner played Jecht on the Deck's test install against the PC copy
+playing Lightning by script, over the home network (4 ms round trip, direct, rollback 7, input delay 1), the Deck
+hosting; battle 799237, 3,459 frames, in step to its end. Both sides built from this change: the Deck's Linux build
+(WSL, main dda648b1 and this change, online hash `a18f6ebb…`, D012Native `6af87ca1`; its PortableKit also had the
+menu fix 4f5dc41) and the PC build above. Per 900 frames:
+
+| Copy | Frames 0-899 | Frames 900-1799 and 1800-2699 | Frames saved by frame 2,700 (a save) | Went back (frames redone) |
+| --- | --- | --- | --- | --- |
+| Deck (player 0) | 33.6 s; waited 33 times, 958 ms in all; 174 on a guess | 30.08 s, 30.03 s; no waits, no guesses | 206 of 2,735 begun, none after frame 900 (5.5 ms) | 5 (30, up to 8), all before frame 900 |
+| PC (player 1) | 33.7 s; 275 on a guess | 30.08 s, 30.03 s; no waits, no guesses | 514 of 3,058, none after frame 900 (3.3 ms) | 125 (233, up to 3), all before frame 900 |
+
+- Once the battle was steady, every frame on both copies began with the other's input in, so neither saved anything:
+  on the Deck that is the 5.5 ms a save costs, on every frame, given back.
+- The first 900 frames were slow because of the PC copy, not the link. In its first 20 seconds it stopped five times
+  for 474-499 ms, each time waiting on its drawing thread (a new program build, so its saved drawing data likely did
+  not match: I), and the Deck waited for it. The Deck followed and caught up, and from frame 900 both ran at full
+  speed.
+- The owner: "It felt a bit stuttery but ultimately, felt like a good recovery. It was the best out of a bad
+  situation", and the first 30 seconds were "a great unintended test".
 
 ### 4.3 Fewer wrong guesses (small, port only)
 
