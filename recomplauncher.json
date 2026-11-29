@@ -9,13 +9,12 @@
     "check": { "iso9660": "UMD_DATA.BIN" }
   },
   "start": {
-    "program": ["D012Native.exe"]
+    "program": ["D012Native.exe", "Dissidia012-Setup-x86_64.AppImage"]
   },
   "prepare": {
-    "program": ["D012Native.exe"],
+    "program": ["D012Native.exe", "Dissidia012-Setup-x86_64.AppImage"],
     "args": ["--prepare", "--game", "{game}"],
-    "label": "Your game's code, made on this PC from your disc",
-    "timeout": 3600
+    "label": "Your game's code, made on this PC from your disc"
   },
   "config": [
     {
