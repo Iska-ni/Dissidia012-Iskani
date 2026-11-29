@@ -43,6 +43,7 @@
 #include "d012_net.hpp"
 #include "d012_rollback_ring.hpp"
 #include "d012_source_hash.hpp"
+#include "d012_stick_rest.hpp"
 
 #include "adhoc/session.hpp"
 #include "hle/hle_common.hpp"
@@ -60,6 +61,7 @@
 #include <algorithm>
 #include <any>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -122,7 +124,62 @@ struct Rollback {
     std::uint64_t saves = 0, skipped = 0, guessed = 0, earlier = 0;
     std::chrono::steady_clock::time_point reported_at{};
     std::chrono::steady_clock::duration restore_time{}, save_time{};
+    // Since the battle began (4.1): the time from each restore until the game
+    // is back at the frame it had reached, and live frames that began more
+    // than kSlowFrame after the one before (a redo, a wait, or the machine).
+    std::chrono::steady_clock::time_point redo_began{}, last_live{};
+    std::chrono::steady_clock::duration redo_time{}, redo_longest{}, slowest{};
+    std::uint64_t slow = 0;
+    // Each go back and each late frame also gets a line of its own (4.1), at
+    // most kEventLines a 900-frame stretch, saying when it came (seconds since
+    // the battle's first frame), so it can be set against the once-a-second
+    // [perf] lines around it, and what the time went on: since the last live
+    // frame began, redoing frames, saving and the link (waits and holds).
+    std::chrono::steady_clock::time_point started{};
+    std::chrono::steady_clock::duration restore_last{}, redo_last{}, saving{}, linking{};
+    std::uint32_t back_from = 0, back_to = 0;
+    unsigned back_parts = 0u;
+    std::uint32_t lines = 0, unshown = 0;
 };
+
+// A battle frame is 33 ms (30 a second). A frame shown a screen refresh late
+// begins about 44 ms (90 Hz, the Steam Deck OLED) or 50 ms (60 Hz) after the
+// one before.
+constexpr std::chrono::milliseconds kSlowFrame{40};
+constexpr std::uint32_t kEventLines = 20u;
+
+double millis(std::chrono::steady_clock::duration d) {
+    return std::chrono::duration<double, std::milli>(d).count();
+}
+
+// A go back or a late frame, on a line of its own while the stretch has room.
+void event_line(Rollback &r, std::chrono::steady_clock::time_point at, const std::string &text) {
+    if (r.lines >= kEventLines) {
+        ++r.unshown;
+        return;
+    }
+    ++r.lines;
+    char when[32];
+    std::snprintf(when, sizeof when, "%.2f", std::chrono::duration<double>(at - r.started).count());
+    std::cout << "[comm-battle] " << when << " s in: " << text << std::endl;
+}
+
+std::string wrong_text(unsigned parts) {
+    std::string text;
+    const char *names[] = {"buttons", "left stick", "right stick", "mouse"};
+    for (unsigned i = 0; i < 4u; ++i) {
+        if ((parts & (1u << i)) == 0u) continue;
+        if (!text.empty()) text += ", ";
+        text += names[i];
+    }
+    return text.empty() ? "nothing noted" : text;
+}
+
+std::string ms_text(std::chrono::steady_clock::duration d) {
+    char text[32];
+    std::snprintf(text, sizeof text, "%.1f", millis(d));
+    return text;
+}
 
 Rollback &rollback() {
     static Rollback r;
@@ -243,7 +300,17 @@ void note_frame_step(Guest *g, std::uint32_t frame) {
               << taken << " vblanks taken of " << target << ", step " << step << std::endl;
 }
 
-input::Pad sample_mine() {
+// The pad manager's dead zone for the game's eight directions (+0x258, 100.0).
+float game_dead_zone(Guest *g) {
+    const gaddr manager = g_ld32(g, kPadManager);
+    if (manager == 0u) return 100.0f;
+    const std::uint32_t bits = g_ld32(g, manager + 0x258u);
+    float value = 0.0f;
+    std::memcpy(&value, &bits, 4u);
+    return std::isfinite(value) ? value : 100.0f;
+}
+
+input::Pad sample_mine(Guest *g, int player) {
     const ext::SecondPad now = ext::first_pad_now();
     input::Pad mine;
     mine.connected = now.connected;
@@ -255,6 +322,23 @@ input::Pad sample_mine() {
     mine.ry = now.right_y;
     camera::send_mouse(mine);
     if ((mine.extra & ext::kExtraR3) != 0u) mine.buttons |= kSelect;
+    // A stick the battle reads as at rest goes out exactly at rest, so a nudge
+    // that moves nothing is no wrong guess for the other copy
+    // (d012_stick_rest.hpp). D012_NET_NO_REST=1 sends the sticks as they are
+    // (a test switch; the two copies need not match).
+    static const bool raw = flag("D012_NET_NO_REST");
+    if (!raw) {
+        stick_rest::Zones zones;
+        zones.walk = decomp::stick_dead_zone();
+        zones.game = game_dead_zone(g);
+        zones.camera = net::battle::camera(player).dead_zone;
+        zones.camera_on = camera::enabled();
+        const stick_rest::Sticks rested = stick_rest::rest({mine.lx, mine.ly, mine.rx, mine.ry}, zones);
+        mine.lx = rested.lx;
+        mine.ly = rested.ly;
+        mine.rx = rested.rx;
+        mine.ry = rested.ry;
+    }
     return mine;
 }
 
@@ -268,21 +352,62 @@ void run_ahead(Guest *g, gaddr net, std::uint32_t frame, GuestRegs &out) {
         // Back at the frame the game had reached: shown and heard again.
         r.rerun_until = 0u;
         ext::set_simulate_only(false);
+        if (r.redo_began != std::chrono::steady_clock::time_point{}) {
+            const auto back = std::chrono::steady_clock::now();
+            const auto took = back - r.redo_began;
+            r.redo_time += took;
+            r.redo_longest = std::max(r.redo_longest, took);
+            r.redo_began = {};
+            r.redo_last += r.restore_last + took;
+            event_line(r, back,
+                       "went back from frame " + std::to_string(r.back_from) + " to frame " +
+                           std::to_string(r.back_to) + " (" + std::to_string(r.back_from - r.back_to) +
+                           (r.back_from - r.back_to == 1u ? " frame" : " frames") + " run again; the other's " + wrong_text(r.back_parts) + " guessed wrong): restoring " +
+                           ms_text(r.restore_last) + " ms, redoing " + ms_text(took) + " ms");
+        }
     }
     std::uint64_t certain = 0;
     if (!rerun) {
-        if (const std::optional<std::uint64_t> wrong = net::battle::take_wrong_guess(); wrong && *wrong < frame) {
+        if (const std::optional<net::battle::WrongGuess> wrong = net::battle::take_wrong_guess();
+            wrong && wrong->frame < frame) {
             // Back to it once this call returns (after_dispatch): nothing of
             // this frame has run yet.
-            r.restore_to = static_cast<std::uint32_t>(*wrong);
+            r.restore_to = static_cast<std::uint32_t>(wrong->frame);
             r.rerun_until = frame;
+            r.back_from = frame;
+            r.back_to = static_cast<std::uint32_t>(wrong->frame);
+            r.back_parts = wrong->parts;
             out.v0 = 0u;
             return;
         }
         certain = net::battle::confirmed();
+        // How long since the last live frame began, redone frames included.
+        const auto now = std::chrono::steady_clock::now();
+        if (r.last_live != std::chrono::steady_clock::time_point{}) {
+            const auto gap = now - r.last_live;
+            if (gap > kSlowFrame) {
+                ++r.slow;
+                event_line(r, now,
+                           "frame " + std::to_string(frame) + " began " + ms_text(gap) +
+                               " ms after the one before: going back and redoing " + ms_text(r.redo_last) +
+                               " ms, saving " + ms_text(r.saving) + " ms, the link " + ms_text(r.linking) +
+                               " ms (the rest: the game, drawing and the screen's pace)");
+            }
+            r.slowest = std::max(r.slowest, gap);
+        } else {
+            r.started = now;
+        }
+        r.last_live = now;
+        r.redo_last = {};
+        r.saving = {};
+        r.linking = {};
     }
     bool guessed = false;
-    const net::battle::Pads pads = net::battle::exchange_ahead(frame, rerun ? input::Pad{} : sample_mine(), rerun, guessed);
+    const int local = static_cast<int>(g_ld32(g, net + kLocal));
+    const auto linking = std::chrono::steady_clock::now();
+    const net::battle::Pads pads =
+        net::battle::exchange_ahead(frame, rerun ? input::Pad{} : sample_mine(g, local), rerun, guessed);
+    if (!rerun) r.linking += std::chrono::steady_clock::now() - linking;
     if (guessed && !rerun) ++r.guessed;
     if (pads.lost) {
         if (pads.left) std::cout << "[comm-battle] this copy's player left the battle at frame " << frame << std::endl;
@@ -330,9 +455,17 @@ void run_ahead(Guest *g, gaddr net, std::uint32_t frame, GuestRegs &out) {
                   << " frames ran on a guess; saved " << r.saves << " frames, skipped " << r.skipped
                   << " (the other's input was in), a save " << ms(r.save_time, r.saves) << " ms, "
                   << ms(r.save_time, frame) << " ms a frame; a restore " << ms(r.restore_time, r.rollbacks) << " ms"
+                  << "; redoing frames took " << ms(r.redo_time, 1u) << " ms in all, the longest "
+                  << ms(r.redo_longest, 1u) << " ms; " << r.slow << " frames began over " << kSlowFrame.count()
+                  << " ms after the one before, the longest gap " << ms(r.slowest, 1u) << " ms"
                   << (r.earlier != 0u ? "; went back to an earlier save " + std::to_string(r.earlier) + " times" : "")
+                  << (r.unshown != 0u ? "; " + std::to_string(r.unshown) + " more lines of going back or late frames"
+                                            " in these 900 frames not shown"
+                                      : "")
                   << std::endl;
         r.reported = frame;
+        r.lines = 0u;
+        r.unshown = 0u;
     }
     out.v0 = 0u;
 }
@@ -827,8 +960,12 @@ void before_dispatch(psprecomp::Runtime &rt, std::uint32_t pc, const psprecomp::
     }
     const auto began = std::chrono::steady_clock::now();
     portablekit::snapshot::save_into(rt, r.ring.save(frame));
-    r.save_time += std::chrono::steady_clock::now() - began;
+    const auto took = std::chrono::steady_clock::now() - began;
+    r.save_time += took;
     ++r.saves;
+    // A live frame's save, for its late-frame line (a frame run again saves
+    // as part of the redo).
+    if (r.rerun_until == 0u || frame >= r.rerun_until) r.saving += took;
 }
 
 void after_dispatch(psprecomp::Runtime &rt) {
@@ -848,10 +985,13 @@ void after_dispatch(psprecomp::Runtime &rt) {
                   << " instead" << std::endl;
         ++r.earlier;
         to = found->frame;
+        r.back_to = to;
     }
     const auto began = std::chrono::steady_clock::now();
     portablekit::snapshot::restore(rt, **found->state, true);
-    r.restore_time += std::chrono::steady_clock::now() - began;
+    r.redo_began = std::chrono::steady_clock::now();
+    r.restore_last = r.redo_began - began;
+    r.restore_time += r.restore_last;
     ext::set_simulate_only(true);
     ++r.rollbacks;
     r.rerun += r.rerun_until - to;

@@ -28,6 +28,27 @@ struct Local {
     input::Pad pad;
 };
 
+// What differed between a guessed input and the real one, for the link's
+// report (docs/port/netcode-review.md, 4.1): one bit per part, 0 when the
+// guess was right.
+enum WrongPart : unsigned {
+    kWrongButtons = 1u,      // buttons, L2/R2/L3/R3, the dialogs, the pad's connection
+    kWrongLeftStick = 2u,
+    kWrongRightStick = 4u,
+    kWrongMouse = 8u,
+};
+[[nodiscard]] inline unsigned wrong_parts(const Local &guess, const Local &real) {
+    unsigned parts = 0u;
+    if (guess.dialog != real.dialog || guess.save != real.save || guess.pad.connected != real.pad.connected ||
+        guess.pad.buttons != real.pad.buttons || guess.pad.extra != real.pad.extra)
+        parts |= kWrongButtons;
+    if (guess.pad.lx != real.pad.lx || guess.pad.ly != real.pad.ly) parts |= kWrongLeftStick;
+    if (guess.pad.rx != real.pad.rx || guess.pad.ry != real.pad.ry) parts |= kWrongRightStick;
+    if (guess.pad.mouse_yaw != real.pad.mouse_yaw || guess.pad.mouse_pitch != real.pad.mouse_pitch)
+        parts |= kWrongMouse;
+    return parts;
+}
+
 // D012_NET turns it on:
 // - D012_NET=host:PORT waits for the other copy on 127.0.0.1:PORT; this copy
 //   is player 1, and its menus and dialogs are the game's;
@@ -148,7 +169,12 @@ Pads exchange(std::uint64_t frame, const input::Pad &mine);
 Pads exchange_ahead(std::uint64_t frame, const input::Pad &mine, bool rerun, bool &guessed);
 // The earliest frame whose guess the other's real input has shown wrong since
 // the last call, if any: the game goes back to it and runs on from there.
-[[nodiscard]] std::optional<std::uint64_t> take_wrong_guess();
+// `parts`: what those wrong guesses got wrong (WrongPart's bits), for the log.
+struct WrongGuess {
+    std::uint64_t frame = 0;
+    unsigned parts = 0u;
+};
+[[nodiscard]] std::optional<WrongGuess> take_wrong_guess();
 // The other copy's frames held: every frame below this one is certain.
 [[nodiscard]] std::uint64_t confirmed();
 // Whether the other copy's input for `frame` is in (taking in what has come

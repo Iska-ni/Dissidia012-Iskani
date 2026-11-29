@@ -24,8 +24,10 @@
 #include "d012_original_moves.hpp"
 #include "d012_package_index.hpp"
 #include "d012_replay_track.hpp"
+#include "d012_net.hpp"
 #include "d012_rollback_ring.hpp"
 #include "d012_skill_pages_rules.hpp"
+#include "d012_stick_rest.hpp"
 #include "d012_summon_slot_rules.hpp"
 #include "d012_update_rules.hpp"
 #include "d012_versus_rules.hpp"
@@ -2120,6 +2122,83 @@ void test_rollback_ring() {
            "rollback ring model: a frame with no save goes back to an earlier one and stays on the real battle");
 }
 
+// A stick the battle reads as at rest, sent at rest (netcode review 4.3).
+void test_stick_rest() {
+    namespace rest = d012::stick_rest;
+    using d012::replay::stick_directions;
+    // The game's own test, against the replay track's copy of it (which
+    // matches the game's recorded replays): every pair of bytes.
+    bool same = true;
+    for (int x = 0; x < 256 && same; ++x)
+        for (int y = 0; y < 256 && same; ++y)
+            same = (stick_directions(static_cast<std::uint8_t>(x), static_cast<std::uint8_t>(y), 100.0f) == 0u) ==
+                   (rest::game_axis_rests(static_cast<std::uint8_t>(x), 100.0f) &&
+                    rest::game_axis_rests(static_cast<std::uint8_t>(y), 100.0f));
+    expect(same, "stick rest: the game's eight directions read as the replay track reads them");
+    // The analog walk's 0.1: 12 steps either side rest, 13 walk (127 steps up, 128 down).
+    expect(rest::walk_rests(0x80u, 0x80u, 0.1f) && rest::walk_rests(140u, 128u, 0.1f) &&
+               !rest::walk_rests(141u, 128u, 0.1f) && rest::walk_rests(116u, 128u, 0.1f) &&
+               !rest::walk_rests(115u, 128u, 0.1f) && rest::walk_rests(139u, 117u, 0.1f) &&
+               !rest::walk_rests(129u, 128u, 0.0f),
+           "stick rest: the analog walk's dead zone, as pad_smooth_stick measures a push");
+    // The camera's 0.18, each axis: 22 steps rest, 23 turn.
+    expect(rest::camera_axis(150u, 0.18f) == 0.0f && rest::camera_axis(151u, 0.18f) > 0.0f &&
+               rest::camera_axis(106u, 0.18f) == 0.0f && rest::camera_axis(105u, 0.18f) < 0.0f,
+           "stick rest: the camera's per-axis dead zone");
+    const rest::Zones zones;  // walk 0.1, game 100, camera 0.18, camera on
+    const rest::Sticks nudged = rest::rest({140u, 128u, 150u, 106u}, zones);
+    expect(nudged.lx == 0x80u && nudged.ly == 0x80u && nudged.rx == 0x80u && nudged.ry == 0x80u,
+           "stick rest: sticks nudged within their dead zones go out at rest");
+    const rest::Sticks pushed = rest::rest({141u, 128u, 151u, 140u}, zones);
+    expect(pushed.lx == 141u && pushed.ly == 128u && pushed.rx == 151u && pushed.ry == 0x80u,
+           "stick rest: a pushed stick goes as it is; the camera rests axis by axis");
+    rest::Zones off = zones;
+    off.camera_on = false;
+    const rest::Sticks no_camera = rest::rest({128u, 128u, 255u, 0u}, off);
+    expect(no_camera.rx == 0x80u && no_camera.ry == 0x80u, "stick rest: without the right-stick camera it always rests");
+    rest::Zones wide = zones;
+    wide.walk = 0.9f;
+    const rest::Sticks eight_way = rest::rest({240u, 128u, 128u, 128u}, wide);
+    expect(eight_way.lx == 240u, "stick rest: a push the game reads as a direction is kept, whatever the walk's zone");
+    // What the battle reads, before and after, for every byte and a few zones.
+    bool unseen = true;
+    for (const float walk : {0.0f, 0.1f, 0.5f, 0.9f})
+        for (const float camera : {0.0f, 0.18f, 0.5f})
+            for (int x = 0; x < 256 && unseen; ++x)
+                for (int y = 0; y < 256 && unseen; ++y) {
+                    const auto bx = static_cast<std::uint8_t>(x), by = static_cast<std::uint8_t>(y);
+                    rest::Zones z;
+                    z.walk = walk;
+                    z.camera = camera;
+                    const rest::Sticks s = rest::rest({bx, by, bx, by}, z);
+                    unseen = stick_directions(s.lx, s.ly, z.game) == stick_directions(bx, by, z.game) &&
+                             rest::walk_rests(s.lx, s.ly, walk) == rest::walk_rests(bx, by, walk) &&
+                             (rest::walk_rests(bx, by, walk) || (s.lx == bx && s.ly == by)) &&
+                             rest::camera_axis(s.rx, camera) == rest::camera_axis(bx, camera) &&
+                             rest::camera_axis(s.ry, camera) == rest::camera_axis(by, camera);
+                }
+    expect(unseen, "stick rest: the battle reads every rested stick as it read the stick sent before");
+}
+
+// What a wrong guess got wrong, for the link's report (netcode review 4.1).
+void test_wrong_parts() {
+    using namespace d012::net;
+    const Local base;
+    Local b = base;
+    expect(wrong_parts(base, b) == 0u, "wrong parts: the same input is no wrong guess");
+    b.pad.buttons = 0x4000u;
+    b.pad.lx = 0x90u;
+    expect(wrong_parts(base, b) == (kWrongButtons | kWrongLeftStick), "wrong parts: buttons and the left stick");
+    b = base;
+    b.pad.extra = 1u;
+    b.dialog = 1u;
+    expect(wrong_parts(base, b) == kWrongButtons, "wrong parts: L2/R2/L3/R3 and the dialogs count as buttons");
+    b = base;
+    b.pad.ry = 0x10u;
+    b.pad.mouse_yaw = 5;
+    expect(wrong_parts(base, b) == (kWrongRightStick | kWrongMouse), "wrong parts: the right stick and the mouse");
+}
+
 // The package index and the plan for serving mod files in place of entries
 // (host/d012_package_index.cpp), on a made-up package of four sectors.
 void test_package_index() {
@@ -3303,6 +3382,8 @@ int main(int argc, char **argv) {
     test_dlc_packs();
     test_frame_balance();
     test_rollback_ring();
+    test_stick_rest();
+    test_wrong_parts();
     test_summon_slots();
     test_skill_pages();
     test_jecht_timing();

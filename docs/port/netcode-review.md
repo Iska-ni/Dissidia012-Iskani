@@ -4,7 +4,7 @@ A player suggested doing what co-op mods such as Elden Ring's Seamless Co-op do:
 `sceNetAdhoc` calls and send the packets over a modern library, such as Valve's GameNetworkingSockets, ENet or Steam
 networking with App ID 480. The owner asked whether that would help, and worried that co-op netcode lets the two games
 drift apart by a few frames, which a fighting game cannot allow. This is a read-only study on main de6359ca (v0.8.2
-and later). The study itself built nothing; 4.0 and 4.2 were built afterwards. V = seen in code, logs or docs at
+and later). The study itself built nothing; 4.0 to 4.3 were built afterwards. V = seen in code, logs or docs at
 the place given; I = inferred.
 
 Background: [Communication Mode](communication-mode.md) (the game's own battle exchange, 4.2; replacing it, 11),
@@ -40,9 +40,15 @@ direct battles, 13; the frames' balance with rollback, 18).
   saved nothing at all once the battle was steady, and about 7% of frames in a second battle whose round trip had
   peaks near 170 ms (29 November). The same work found rewinds made for nothing
   after a stale guess, and fixed them (at 200 ms about one rewind in six).
-- **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs),
-  save only the frames that run on a guess (built, 4.2), stop small stick movements from counting as wrong guesses,
-  then copy only the memory that changed (dirty-page saves). After that, choose input delay against rollback by distance and by
+- **Logs and resting sticks (4.1 and 4.3, built 29 November, not committed):** the link's reports now say how many
+  guesses were wrong and in what, how long redoing frames took, and how many frames came late. A stick nudged within
+  its dead zone (which moves nothing in the battle) now goes out exactly at rest: at 120 ms in a scripted fight its
+  wrong guesses went from about 250 a copy to none, and rewinds fell by two-thirds. On the Steam Deck over the home
+  network the battle stayed in step and the new lines read the same on Linux; at 4 ms there was almost nothing to
+  guess once the battle was under way.
+- **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs;
+  built, 4.1), save only the frames that run on a guess (built, 4.2), stop small stick movements from counting as
+  wrong guesses (the dead-zone part built, 4.3), then copy only the memory that changed (dirty-page saves). After that, choose input delay against rollback by distance and by
   device, add IPv6, and add relays nearer the players. Swapping to Valve's library is not recommended (section 5).
 
 ## 1. Co-op netcode and fighting-game netcode
@@ -231,13 +237,36 @@ pitch, as PCSX2 and Dolphin do, which sounds better but is more work (no library
 their own 1 ms hold, so a battle slowed this way may still make its watchers wait); the Deck as the slower copy;
 two machines over the internet.
 
-### 4.1 Log what is missing (small, port only)
+### 4.1 Log what is missing (built 29 November, tested on one PC and on the Steam Deck, not committed; the server line not built)
 
-Add to the link's 900-frame report: frames that ran on a guess (in since 4.2), wrong guesses split by what differed (buttons, left
-stick, right stick, mouse), time spent redoing frames, and frames whose work went over 33 ms. Optionally, one line of
-numbers at the end of each battle sent to the server (round trip, rewinds, waits, platform; no addresses), so direct
-battles show up in its log too. That part needs a server deploy and a release. Every step below can then be checked
-against real players' numbers rather than guesses.
+The plan: add to the link's reports the frames that ran on a guess, wrong guesses split by what differed, time spent
+redoing frames, and frames that came late. Optionally, one line of numbers at the end of each battle sent to the
+server (round trip, rewinds, waits, platform; no addresses), so direct battles show up in its log too. That part
+needs a server deploy and a release, and is not built. Every step below can then be checked against real players'
+numbers rather than guesses.
+
+**Built.**
+- The link's 900-frame report (`[battle-net] frames N-M`) ends, with rollback, with "guessed N frames, M wrong
+  (buttons a, left stick b, right stick c, mouse d)": the live frames of those 900 that ran on a guess, and the
+  guesses the other's real input showed wrong, by what differed (`wrong_parts`, `d012_net.hpp`). One guess can be
+  wrong in more than one part. Buttons include L2/R2/L3/R3, the dialogs' answers and the pad's connection.
+- The rollback report (`[comm-battle] rollback to frame N`, since the battle began) adds "redoing frames took X ms in
+  all, the longest Y ms" (from each restore until the game is back at the frame it had reached) and "N frames began
+  over 40 ms after the one before, the longest gap Z ms". A battle frame is 33 ms; a frame shown one screen refresh
+  late begins about 44 ms (90 Hz, the Steam Deck OLED) or 50 ms (60 Hz) after the one before, whether from a redo, a
+  wait or the machine. It stands in for "frames whose work went over 33 ms", which the port cannot time apart from
+  the game's own wait for the display. (Until the Deck round of 4.3 the line was over 50 ms; the figures before it
+  are at 50.)
+- Each go back and each late frame also gets a line of its own, at most 20 a 900-frame stretch (the report counts
+  the rest), with the seconds since the battle's first frame, so it can be set against the once-a-second `[perf]`
+  lines around it: "went back from frame F to frame T (N frames run again; the other's left stick guessed wrong):
+  restoring R ms, redoing X ms", and "frame F began G ms after the one before: going back and redoing X ms, saving Y
+  ms, the link Z ms (the rest: the game, drawing and the screen's pace)". Both copies number frames alike, so a late
+  frame on one can be found beside a go back on the other. Added after the owner felt hitches in the Deck round
+  (4.3).
+- What it showed is in 4.3's tests: at 120 ms about 98% of live frames run on a guess and 3-9% of guesses are wrong;
+  a rewind of 2-3 frames takes 7-8 ms to redo on this PC, the longest 11-36 ms. On the Steam Deck (4.3, below) the
+  frames that began late told the two machines apart: the Deck none after the battle's start, this PC about one in 50.
 
 ### 4.2 Save only the frames that run on a guess (built 28 November, committed 29 November on its branch; tested on one PC and on the Steam Deck)
 
@@ -351,20 +380,137 @@ peaks of 169-181 ms in every 30 s.
   battle's group, failed to rejoin the lobby, showed the game's own "An error has occurred. (0x80410B0E)" and left
   ad hoc play (V, the Deck's log), with no white screen. The owner: "no white screen. the fixes all work".
 
-### 4.3 Fewer wrong guesses (small, port only)
+### 4.3 Fewer wrong guesses (the dead-zone part built 29 November, tested on one PC and on the Steam Deck, not committed)
 
 The guess is "the same input as last frame", and inputs are compared byte for byte, including both sticks at full
-resolution and the mouse (`same_input`, `d012_net.cpp:971-976`, V). [Online, what comes next](online-next.md) 5.5 and
-5.8 already found that a moving stick is a wrong guess nearly every frame it moves. A resting stick that jitters by one
-step counts too (I). Plan piece 7 (stick quantising) was never built. Two options:
+resolution and the mouse (`same_input`, `d012_net.cpp`, V). [Online, what comes next](online-next.md) 5.5 and
+5.8 already found that a moving stick is a wrong guess nearly every frame it moves. Plan piece 7 (stick quantising)
+was never built. Two options:
 
 - Send a stick inside its dead zone as exactly centre, on both copies. The battle cannot tell the difference, so it
-  costs nothing in feel. The port's analog walking and camera dead zones decide where "inside" is.
+  costs nothing in feel. The port's analog walking and camera dead zones decide where "inside" is. **Built.**
 - Round the sticks to fewer steps, if 4.1 shows moving sticks are most of the wrong guesses. This changes feel
-  slightly, so try it carefully.
+  slightly, so try it carefully. Not built.
 
-The value must be rounded where it is read (`sample_mine`), so this copy uses exactly what it sends. This matters
-most on long connections; at 40 ms there were few rewinds anyway.
+**What was found first.** A stick left alone was never a wrong guess: PortableKit already sends a stick inside its
+own dead zone (the menu's Dead zone, `input.dead_zone`, 0.15 by default) as exactly 0x80 (V, `host/input/stick.cpp`,
+`gpu/vulkan_renderer.cpp`). The study's "a resting stick that jitters by one step counts too" was wrong for that
+case. What remains is a stick nudged a little past PortableKit's dead zone, by a thumb resting on it or a worn stick:
+it moves nothing in the battle, yet its bytes change from frame to frame.
+
+**The change.** `sample_mine` (`d012_comm_battle.cpp`) sends such a stick as exactly 0x80
+(`port/host/d012_stick_rest.hpp`). Each test is the one the battle's own readers make:
+- the left stick rests only when the game's dead-zone routine (main 0x08872138: each axis less 127.5, nothing within
+  100, so no direction and a zero vector; the dead zone read from the game) and the port's analog walk (the longer
+  axis's push, nothing up to `D012_STICK_DEAD_ZONE`, 0.1, which both copies must share) both read no push;
+- the right stick rests axis by axis within the player's camera dead zone (0.18 by default; the other copy uses the
+  same value for this player's camera), or always without the right-stick camera. The camera's own reading
+  (`stick_axis`, `d012_camera.cpp`) now comes from the same header, so the two cannot differ.
+
+Each copy runs on the bytes sent, whatever they are, so this cannot part the battles; it only changes which bytes
+go. `D012_NET_NO_REST=1` sends the sticks as they are (a test switch; the two copies need not match).
+
+**Tests** (`test_stick_rest`, `test_wrong_parts`; all of `d012_tests` pass). The game's test, checked against the
+replay track's copy of it (which matches the game's recorded replays) for every pair of bytes; the walk's and the
+camera's edges; and, for every pair of bytes and four walk and three camera dead zones, that the battle reads the
+rested stick exactly as it read the stick before. Red-checked: a rest that ignores the game's eight directions, or a
+camera rest 0.05 too wide, fails them.
+
+**In the game (V, 29 November).** Two copies on this PC (build `tools/local/port/build-d012-netcode42`, main dc73431b
+and this change, D012Native `d35bada5`), through `dissidia012-server --loopback`, 120 ms (`D012_NET_SIM=60` on each),
+rollback 7, input delay 1, the Online Lobby route and a scripted fight from both players with buttons and sticks,
+4,500 frames. Each fight ran with the change and without (`D012_NET_NO_REST=1`). Copy 1 / copy 2:
+
+| Fight | Rest | Guesses wrong (buttons, left stick, right stick) | Rewinds (frames redone) | Redoing took |
+| --- | --- | --- | --- | --- |
+| Left stick nudged on one axis (0.16-0.2), buttons | on | 125 / 132 (125 / 132, 0 / 0, 0 / 0) | 115 / 114 (128 / 134) | 0.90 / 1.06 s |
+| the same | off | 384 / 367 (127 / 119, 257 / 248, 0 / 0) | 334 / 339 (384 / 367) | 2.67 / 2.54 s |
+| Both sticks nudged (0.2-0.26), a walk, buttons | on | 295 / 226 (169 / 117, 126 / 109, 0 / 0) | 215 / 212 (296 / 226) | 1.63 / 1.42 s |
+| the same | off | 321 / 365 (124 / 150, 121 / 138, 78 / 78) | 277 / 261 (321 / 365) | 2.02 / 2.12 s |
+
+- Every fight stayed in step to its end. Each 900-frame stretch took 30.0-30.1 s, except the first and last of the
+  first fight with the change, 30.2-30.3 s on both copies, with one 205 ms gap (I: this PC; the rest of that fight
+  ran at full speed).
+- The nudges that rest went from about 250 wrong guesses a copy to none (left stick) and from 78 to none (right
+  stick), and the rewinds fell by two-thirds in the first fight and a fifth in the second.
+- In the second fight the left-stick nudges pushed both axes at once. PortableKit's stick turns the circle into the
+  nub's square, so those were pushes of about 0.165, past the walk's 0.1: the fighter really walked, and they went
+  as they were, as they should.
+- Wrong button guesses differ between the two runs of a fight by the script's timing (its steps fall on different
+  frames).
+- At 120 ms about 98% of live frames ran on a guess (4.1): the change cuts rewinds, not saves.
+- Moving sticks remain a wrong guess nearly every frame they move; rounding them is the second option above.
+
+**On the Steam Deck (V, 29 November).** The owner played Jecht on the Deck's test install against the PC copy
+playing Lightning by script, the Deck hosting, over the home network (direct, 4 ms round trip, rollback 7, input
+delay 1); battle 10633216, 3,732 frames, in step to its end. Both sides built from 4.1 and 4.3: the Deck's Linux
+build D012Native `37b09481` (the 4.2 WSL folder built again), the PC copy `d35bada5`, online hash `a98337f2…` on
+both. Between moves the PC's script rested a thumb on both sticks, one axis at a time (0.17-0.2 on the left,
+0.23-0.25 on the right). Each copy's log:
+
+| Copy | First 900 frames | Each 900 after | Guessed (wrong: buttons, left stick, right stick) | Rewinds (frames redone), redoing took | Frames begun over 50 ms after the one before |
+| --- | --- | --- | --- | --- | --- |
+| Deck (player 0) | 30.8 s; waited 16 times, 224 ms in all, the longest 169 ms | 30.04-30.05 s; no waits | 139 (0, 7, 0), then 4, 5, 3 (left stick 2, 2, 1) | 8 (12), 122 ms | 3, all before frame 900, the longest 195 ms |
+| PC (player 1) | 30.4 s; no waits | 29.99-30.09 s; no waits | 134 (20, 92, 0), none after frame 900 | 79 (109), 520 ms, all before frame 900 | 12, then 18, 17, 12 a stretch; the longest 92 ms |
+
+- At 4 ms with one frame of delay the other's input is nearly always in before it is needed: after the first 900
+  frames the Deck guessed 3-5 frames a stretch and the PC none. At this distance the rest has almost nothing to do;
+  it matters on longer connections (the 120 ms table above).
+- No guess on either side was wrong on the right stick, with the PC's script resting on it every few seconds (I:
+  thin, as the Deck guessed only about 150 of the PC's frames). The Deck's few wrong guesses were the PC's left
+  stick, which the script also walks with.
+- The PC's wrong guesses all came in the first 900 frames, while the round trip peaked at 171 ms as the battle began:
+  the owner's left stick and buttons. The log cannot say whether those were moves or a resting thumb.
+- The Deck began only 3 frames late, all as the battle began. That start was the test again, as in rounds 3 and 4
+  of 4.2: the screen watcher's last screenshot of the PC (asked for at frame 5,890, the line before the link) was
+  taken as the battle linked, and the PC's drawing thread spent 469 ms of that second on it and showed 27 frames
+  instead of 60 (V, the PC log). The Deck waited for it 16 times (224 ms in all, the longest 169 ms) and showed 48-57
+  frames a second for its first five seconds. The watcher checks for the link before each screenshot, and the battle
+  linked while this one was being taken: next time it stops before the last Next.
+- The owner felt "a bit of slow down or stutters during the battle". Besides the start, the Deck's once-a-second
+  lines show four single-frame hitches and four spikes on its graphics chip (V): a frame of 35 ms on screen instead of
+  17 at about 16, 17 and 75 seconds in, and the graphics chip taking 16-25 ms for a frame at about 10-11 (frames
+  shown up to 14 ms late), 28 and 110 seconds. The Deck went back 8 times in the battle (5 after frame 900), each
+  redo 10-12 ms, the longest 32 ms. Whether a hitch was a redo or the graphics chip, the log cannot say: rewinds
+  carry no time.
+- The PC began about one frame in 50 late, up to 92 ms, with no waits and nothing redone after frame 900, so those
+  are this PC's own (I); the two-copy runs above showed the same, 82-100 a battle. They did not reach the Deck (no
+  waits there). Not looked into.
+- The new lines read the same on Linux as on Windows; no errors on either side.
+- Not tried: a long connection over the internet, where most frames run on a guess and a resting thumb would
+  matter.
+
+**On the Steam Deck again, with a line for each hitch (V, 29 November).** To find the hitches the owner felt, each
+go back and each late frame got a line of its own (4.1); the Deck's Linux build D012Native `4469bff8`, the PC copy
+`de280036`, online hash `645aa7e5…`. The screen watcher was stopped before the battle began. Battle 10712496, Jecht
+(the Deck, hosting) against Lightning (the PC's script), Lv 50, 4,418 frames, in step to its end, the same home
+network. The owner: stutters "mostly at the start with a few sprinkled throughout" in the round before; this time the
+start was clean (both copies 30.1 s for the first 900 frames, no waits). What the Deck's lines show, by size:
+
+| When (seconds in) | Deck frame began late by | Cause in the lines |
+| --- | --- | --- |
+| 27.4, 30.9, 32.2, 32.8, 33.1, 35.0 | 22-74 ms (frames of 55-107 ms) | going back 2-5 frames: redoing 26-73 ms |
+| 114.8, 115.7 | 84 ms, 25 ms | going back 5 and 1 frames: redoing 80 and 22 ms |
+| 44-48 (from the `[perf]` lines; the late-frame lines of that stretch went past the 20-line limit) | frames shown up to 78 ms apart | the Deck's graphics chip, up to 39 ms a frame; no going back |
+| 7-26, scattered | 7-17 ms (frames of 40-51 ms) | nothing from the link: the game and drawing (the chip took 15-29 ms on its slowest frame in 19 of the first 30 seconds) |
+
+- **Going back costs the Deck about 13-16 ms a frame redone**: the game's frame without drawing, about 9 ms, plus
+  saving it again when the other's input for it is still missing (about 6 ms), after a restore of 4-6 ms. A 5-frame
+  go back is 70-80 ms, two to five frames of picture lost. On this PC the same is 3-4 ms a frame.
+- **Why it went back.** From 27 to 35 seconds both copies guessed and went back at once (the Deck 7 times and the PC
+  11 in the lines shown), and the round trip, 4 ms on average elsewhere, reached 175 ms: the delay was on the path between the two
+  machines (I). The Deck's wifi had power saving off and a signal of -57 dBm (V). At 114-116 seconds the round trip
+  stayed under 20 ms, so the PC copy itself fell behind (I: its slowest frame gap in that stretch was 232 ms; the
+  lines that would show it went past the limit).
+- **The graphics chip.** With the same drawing as the round before (about 3,600-3,900 draws a second), the Deck's
+  chip took 6.9 ms a frame on average in the first 30 seconds against 3.9 in the round before, with spikes to 39 ms;
+  the Deck ran on its battery (34% after the battle). Not the netcode; why the chip was slower is not known.
+- **What would help.** Saving and restoring less (4.4, copying only the memory that changed) cuts the part of each
+  redo that is saving and restoring, about half of a 5-frame go back on the Deck. A second frame of input delay
+  on wifi (4.5) would have absorbed most of the 27-35 second spike without going back, at 33 ms more delay to
+  every press.
+- The 20-line limit filled with ordinary 40-45 ms frames (on the PC, its own pace) and hid the moments that
+  mattered most; a larger limit, or lines only for frames that lost a refresh to the link, would keep them.
 
 ### 4.4 Copy only the memory that changed (medium, PortableKit)
 

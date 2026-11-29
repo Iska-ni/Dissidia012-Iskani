@@ -32,6 +32,7 @@
 #include "d012_input.hpp"
 #include "d012_net.hpp"
 #include "d012_replay.hpp"
+#include "d012_stick_rest.hpp"
 #include "d012_versus.hpp"
 
 #include "../decomp/battle_camera.h"
@@ -137,15 +138,9 @@ Pad &pad() {
 }
 
 // -1..1 with the plugin's per-axis dead zone. PortableKit centres the stick
-// on 0x80 and pushes it 127 each way.
-
-float stick_axis(std::uint8_t raw, float zone) {
-    const float value = std::clamp((static_cast<float>(raw) - 128.0f) / 127.0f, -1.0f, 1.0f);
-    float magnitude = std::fabs(value);
-    if (magnitude <= zone) return 0.0f;
-    magnitude = std::min((magnitude - zone) / (1.0f - zone), 1.0f);
-    return value < 0.0f ? -magnitude : magnitude;
-}
+// on 0x80 and pushes it 127 each way. Kept in d012_stick_rest.hpp, whose
+// online rest (4.3) must read the stick exactly as this does.
+float stick_axis(std::uint8_t raw, float zone) { return stick_rest::camera_axis(raw, zone); }
 
 // The byte stick_axis reads back as `value` with dead zone `zone`.
 std::uint8_t stick_byte(float value, float zone) {
