@@ -39,10 +39,15 @@ step() { printf '\n=== %s\n' "$*"; }
 
 step "Copying sources into $root"
 mkdir -p "$root/src" "$root/work"
+# Each copy starts empty, so a file deleted or renamed since the last build
+# does not stay behind. The source hash covers every file under port/, and
+# online play keeps copies with different hashes apart: the 0.9.0 setup was
+# built with an older branch's patch files still here, and its players could
+# not meet anyone else on 0.9.0. tar keeps each file's time, so the build
+# still recompiles only what changed.
+rm -rf "$root/src/port" "$root/src/PortableKit"
 mkdir -p "$root/src/port"
 tar -C "$repo/port" -cf - . | tar -C "$root/src/port" -xpf -
-# Copied over what is there: tar keeps each file's time, so the build
-# recompiles only what changed.
 mkdir -p "$root/src/PortableKit"
 tar -C "$kit_tree" --exclude=./.git -cf - . | tar -C "$root/src/PortableKit" -xpf -
 # A Windows checkout of PortableKit may have Windows line ends: every text

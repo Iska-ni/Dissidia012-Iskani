@@ -307,11 +307,24 @@ file(GLOB_RECURSE d012_hashed CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/decomp/*.c" "${CMAKE_CURRENT_SOURCE_DIR}/decomp/*.h"
      "${CMAKE_CURRENT_SOURCE_DIR}/config/*" "${CMAKE_CURRENT_SOURCE_DIR}/portablekit-patches/*.patch"
      "${CMAKE_CURRENT_SOURCE_DIR}/features/*")
+# The files' names too, written only when one is added or removed (the glob
+# above is checked again at each build). Removing a file changes no file's
+# time, so without this the hash kept counting it, as the 0.9.0 Linux setup did.
+list(SORT d012_hashed)
+list(JOIN d012_hashed "\n" d012_hashed_names)
+set(d012_hashed_list "${CMAKE_CURRENT_BINARY_DIR}/generated/d012_source_hash_files.txt")
+set(d012_hashed_before "")
+if(EXISTS "${d012_hashed_list}")
+    file(READ "${d012_hashed_list}" d012_hashed_before)
+endif()
+if(NOT d012_hashed_before STREQUAL "${d012_hashed_names}\n")
+    file(WRITE "${d012_hashed_list}" "${d012_hashed_names}\n")
+endif()
 set(d012_source_hash "${CMAKE_CURRENT_BINARY_DIR}/generated/d012_source_hash.cpp")
 add_custom_command(OUTPUT "${d012_source_hash}"
     COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${d012_source_hash}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/source_hash.cmake"
-    DEPENDS ${d012_hashed} "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+    DEPENDS ${d012_hashed} "${d012_hashed_list}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/source_hash.cmake"
     COMMENT "Hashing the port's source for online play"
     VERBATIM)
