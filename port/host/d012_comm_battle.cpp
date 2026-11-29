@@ -120,8 +120,10 @@ struct Rollback {
     std::uint64_t rollbacks = 0, rerun = 0, longest = 0, reported = 0;
     // Since the battle began: frames saved and not (their other input was in
     // as they began), live frames that ran on a guess, and goes back that
-    // found no save of their own frame (never expected).
-    std::uint64_t saves = 0, skipped = 0, guessed = 0, earlier = 0;
+    // found no save of their own frame (never expected). `whole`: saves with
+    // none before them (the battle's first), which copy all of RAM; they get a
+    // line of their own and are left out of save_time.
+    std::uint64_t saves = 0, skipped = 0, guessed = 0, earlier = 0, whole = 0;
     std::chrono::steady_clock::time_point reported_at{};
     std::chrono::steady_clock::duration restore_time{}, save_time{};
     // Since the battle began (4.1): the time from each restore until the game
@@ -175,11 +177,13 @@ std::string wrong_text(unsigned parts) {
     return text.empty() ? "nothing noted" : text;
 }
 
-std::string ms_text(std::chrono::steady_clock::duration d) {
+std::string one_place(double value) {
     char text[32];
-    std::snprintf(text, sizeof text, "%.1f", millis(d));
+    std::snprintf(text, sizeof text, "%.1f", value);
     return text;
 }
+
+std::string ms_text(std::chrono::steady_clock::duration d) { return one_place(millis(d)); }
 
 Rollback &rollback() {
     static Rollback r;
@@ -453,7 +457,8 @@ void run_ahead(Guest *g, gaddr net, std::uint32_t frame, GuestRegs &out) {
         std::cout << "[comm-battle] rollback to frame " << frame << ": went back " << r.rollbacks << " times, "
                   << r.rerun << " frames run again, the most at once " << r.longest << "; " << r.guessed
                   << " frames ran on a guess; saved " << r.saves << " frames, skipped " << r.skipped
-                  << " (the other's input was in), a save " << ms(r.save_time, r.saves) << " ms, "
+                  << " (the other's input was in), a save after the first " << ms(r.save_time, r.saves - r.whole)
+                  << " ms, "
                   << ms(r.save_time, frame) << " ms a frame; a restore " << ms(r.restore_time, r.rollbacks) << " ms"
                   << "; redoing frames took " << ms(r.redo_time, 1u) << " ms in all, the longest "
                   << ms(r.redo_longest, 1u) << " ms; " << r.slow << " frames began over " << kSlowFrame.count()
@@ -463,6 +468,30 @@ void run_ahead(Guest *g, gaddr net, std::uint32_t frame, GuestRegs &out) {
                                             " in these 900 frames not shown"
                                       : "")
                   << std::endl;
+        // Where those 900 frames' saves and restores spent their time (4.4).
+        const portablekit::snapshot::Profile p = portablekit::snapshot::take_profile();
+        if (p.saves != 0u || p.restores != 0u) {
+            const auto each = [](double ms, std::uint64_t n) {
+                return n == 0u ? std::string("-") : one_place(ms / static_cast<double>(n));
+            };
+            std::cout << "[comm-battle] in these 900 frames, " << p.saves << " saves: RAM "
+                      << each(p.save_ram_ms, p.saves) << " ms, VRAM " << each(p.save_vram_ms, p.saves)
+                      << " ms, kernel " << each(p.save_kernel_ms, p.saves) << " ms, the rest "
+                      << each(p.save_parts_ms, p.saves) << " ms each; " << p.restores << " restores: RAM "
+                      << each(p.restore_ram_ms, p.restores) << " ms, VRAM " << each(p.restore_vram_ms, p.restores)
+                      << " ms, kernel " << each(p.restore_kernel_ms, p.restores) << " ms, the rest "
+                      << each(p.restore_parts_ms, p.restores) << " ms each";
+            for (std::size_t i = 0; i < p.parts.size(); ++i)
+                std::cout << (i == 0u ? "; the rest, in all: " : ", ") << p.parts[i].first << " "
+                          << one_place(p.parts[i].second) << " ms";
+            std::cout << "; RAM pieces of up to 64 KiB copied (of " << p.pieces << "): a save "
+                      << each(static_cast<double>(p.save_copied), p.saves) << " on average, the most "
+                      << p.save_copied_most << ", a restore " << each(static_cast<double>(p.restore_copied), p.restores)
+                      << ", the most " << p.restore_copied_most << "; writes known by " << p.tracking;
+            if (p.verified != 0u)
+                std::cout << "; " << p.verified << " shared pieces checked, " << p.missed << " changed unreported";
+            std::cout << std::endl;
+        }
         r.reported = frame;
         r.lines = 0u;
         r.unshown = 0u;
@@ -950,10 +979,13 @@ void before_dispatch(psprecomp::Runtime &rt, std::uint32_t pc, const psprecomp::
     Rollback &r = rollback();
     r.ring.resize(net::battle::rollback_frames() + 4u);
     // A frame that begins with the other's input in runs on it, never on a
-    // guess, so the game never goes back to it (d012_rollback_ring.hpp).
+    // guess, so the game never goes back to it (d012_rollback_ring.hpp). The
+    // battle's first frame is saved all the same, so that every later save
+    // copies only the memory that changed (the same header).
     // D012_NET_SAVE_ALL=1 saves every frame, as before (a test switch).
     static const bool save_all = flag("D012_NET_SAVE_ALL");
-    if (!save_all && net::battle::input_in(frame)) {
+    const bool first = !r.ring.any_saved();
+    if (!save_all && !first && net::battle::input_in(frame)) {
         r.ring.skip(frame);
         ++r.skipped;
         return;
@@ -961,8 +993,18 @@ void before_dispatch(psprecomp::Runtime &rt, std::uint32_t pc, const psprecomp::
     const auto began = std::chrono::steady_clock::now();
     portablekit::snapshot::save_into(rt, r.ring.save(frame));
     const auto took = std::chrono::steady_clock::now() - began;
-    r.save_time += took;
     ++r.saves;
+    if (first) {
+        // Its copy on a line of its own, kept out of the 900 frames' figures
+        // and the battle's save time.
+        ++r.whole;
+        const portablekit::snapshot::Profile p = portablekit::snapshot::take_profile();
+        std::cout << "[comm-battle] frame " << frame << " saved first, " << p.save_copied << " of " << p.pieces
+                  << " RAM pieces copied (" << ms_text(took)
+                  << " ms), so later saves copy only the memory that changed" << std::endl;
+    } else {
+        r.save_time += took;
+    }
     // A live frame's save, for its late-frame line (a frame run again saves
     // as part of the redo).
     if (r.rerun_until == 0u || frame >= r.rerun_until) r.saving += took;

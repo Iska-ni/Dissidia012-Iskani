@@ -556,6 +556,12 @@ set(d012_original_moves_sources "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_original_
                                 "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_effect_package.cpp")
 target_sources(d012_tests PRIVATE ${d012_original_moves_sources})
 target_include_directories(d012_tests AFTER PRIVATE "${D012_PORTABLEKIT_DIR}/host")
+# PortableKit's record of which guest RAM was written (save states, netcode
+# review 4.4), when the runtime is part of this build.
+if(TARGET psprecomp_core)
+    target_link_libraries(d012_tests PRIVATE psprecomp_core)
+    target_compile_definitions(d012_tests PRIVATE D012_TESTS_GUEST_MEMORY=1)
+endif()
 if(WIN32)
     target_link_libraries(d012_tests PRIVATE ws2_32)
 endif()

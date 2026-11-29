@@ -1,0 +1,236 @@
+From 3eb6915ae5ffb1f850d54a55b2ee6d1af3d91755 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 22:16:48 +1030
+Subject: [PATCH] ATRAC: streamed bytes kept in shared pieces
+
+For streamed music the decoder keeps a copy of every byte the game adds,
+and for a track that loops it keeps everything from the loop's start
+(trim_stored). That was one vector, so every save state copied it: by
+the time a looping track had played through it was several MiB, and each
+save of a rollback battle got slower the longer the music had played
+(with the display lists, the modules' part of a save on a PC went from
+0.4 ms at the start to 1.7 ms by frame 4,500).
+
+The bytes are now kept in pieces (host/audio/stored_bytes.hpp), one for
+each time the game adds data, never changed once added. A copy of the
+context shares the pieces instead of copying the bytes. Dropping bytes
+from the front keeps a piece until all of it is dropped, but from(),
+end() and copy() give exactly what one contiguous buffer with the same
+adds and drops gave.
+
+Checked: a test of 20,000 random adds, drops, clears and reads against
+the old contiguous buffer, with earlier copies keeping their bytes, fails
+with a broken drop and passes with this one. In Dissidia 012's online
+battles on a PC the ATRAC part of the saves went from 742 ms to 5 ms in
+900 frames, flat as the track plays; battles against a Steam Deck stayed
+in step to the end.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/audio/stored_bytes.hpp | 94 +++++++++++++++++++++++++++++++++++++
+ host/hle/hle_atrac.cpp      | 32 +++++--------
+ 2 files changed, 105 insertions(+), 21 deletions(-)
+ create mode 100644 host/audio/stored_bytes.hpp
+
+diff --git a/host/audio/stored_bytes.hpp b/host/audio/stored_bytes.hpp
+new file mode 100644
+index 0000000..8e34100
+--- /dev/null
++++ b/host/audio/stored_bytes.hpp
+@@ -0,0 +1,94 @@
++#pragma once
++
++// The bytes of a streamed ATRAC file that the game has added, kept from file
++// offset from() to end() (hle_atrac.cpp). They are kept in pieces, one for
++// each time the game adds data, and a piece never changes once added, so a
++// copy of a StoredBytes (a save state's, host/snapshot.hpp) shares the pieces
++// instead of copying the bytes. A looping track keeps everything from its
++// loop's start, several MiB by the time it has played through; copied whole,
++// that made every save of a rollback battle slower the longer the music had
++// played.
++//
++// Dropping bytes from the front keeps the piece they were in until all of it
++// is dropped, but they count as gone: from(), end() and what copy() finds are
++// exactly those of one contiguous buffer with the same adds and drops.
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <deque>
++#include <memory>
++#include <span>
++#include <vector>
++
++namespace portablekit::audio {
++
++class StoredBytes {
++public:
++    [[nodiscard]] bool empty() const noexcept { return size_ == 0u; }
++    [[nodiscard]] std::size_t size() const noexcept { return size_; }
++    // The file offset of the first byte kept, and of the byte after the last.
++    [[nodiscard]] std::uint32_t from() const noexcept { return from_; }
++    [[nodiscard]] std::uint64_t end() const noexcept { return std::uint64_t{from_} + size_; }
++
++    // `bytes` added after the last byte kept; with nothing kept, they start
++    // at file offset `at`.
++    void add(std::uint32_t at, std::span<const std::uint8_t> bytes) {
++        if (size_ == 0u) {
++            pieces_.clear();
++            from_ = at;
++        }
++        if (bytes.empty()) return;
++        pieces_.push_back(Piece{end(), std::make_shared<const std::vector<std::uint8_t>>(bytes.begin(), bytes.end())});
++        size_ += bytes.size();
++    }
++
++    // Drops the bytes before file offset `offset`.
++    void drop_before(std::uint32_t offset) {
++        if (offset <= from_) return;
++        const std::size_t drop = std::min<std::size_t>(offset - from_, size_);
++        from_ += static_cast<std::uint32_t>(drop);
++        size_ -= drop;
++        while (!pieces_.empty() && pieces_.front().at + pieces_.front().bytes->size() <= from_)
++            pieces_.pop_front();
++        if (size_ == 0u) pieces_.clear();
++    }
++
++    // Drops everything; the next add() says where the bytes start.
++    void clear() noexcept {
++        pieces_.clear();
++        size_ = 0u;
++    }
++
++    // Copies the bytes from file offset `offset` into `out`, if all of them
++    // are kept.
++    [[nodiscard]] bool copy(std::uint64_t offset, std::span<std::uint8_t> out) const {
++        if (offset < from_ || offset + out.size() > end()) return false;
++        // The last piece starting at or before `offset`.
++        auto piece = std::upper_bound(pieces_.begin(), pieces_.end(), offset,
++                                      [](std::uint64_t at, const Piece &p) { return at < p.at; });
++        --piece;
++        std::size_t done = 0;
++        while (done < out.size()) {
++            const std::uint64_t at = offset + done;
++            const std::size_t in_piece = static_cast<std::size_t>(at - piece->at);
++            const std::size_t n = std::min(out.size() - done, piece->bytes->size() - in_piece);
++            std::memcpy(out.data() + done, piece->bytes->data() + in_piece, n);
++            done += n;
++            ++piece;
++        }
++        return true;
++    }
++
++private:
++    struct Piece {
++        std::uint64_t at{};  // the file offset of its first byte
++        std::shared_ptr<const std::vector<std::uint8_t>> bytes;
++    };
++    std::deque<Piece> pieces_;
++    std::uint32_t from_{};
++    std::size_t size_{};
++};
++
++} // namespace portablekit::audio
+diff --git a/host/hle/hle_atrac.cpp b/host/hle/hle_atrac.cpp
+index 084608d..e84881c 100644
+--- a/host/hle/hle_atrac.cpp
++++ b/host/hle/hle_atrac.cpp
+@@ -21,6 +21,7 @@
+ #include "hle_common.hpp"
+ 
+ #include "audio/atrac_decoder.hpp"
++#include "audio/stored_bytes.hpp"
+ #include "audio/host_audio.hpp"
+ 
+ #include "psprecomp/common.hpp"
+@@ -124,7 +125,8 @@ struct AtracContext {
+     // the rest as it plays. Every byte it adds is copied here when it is
+     // added, so frames decode from this copy and what the game does to its
+     // buffer afterwards cannot change them. The buffer is used as a ring only
+-    // to tell the game where to write next.
++    // to tell the game where to write next. The copy is in shared pieces, so
++    // a save state does not copy it (audio/stored_bytes.hpp).
+     bool streaming{};
+     std::uint32_t written{};              // bytes of the file delivered, from its start
+     // Where the game adds data next. It follows `written` until the whole
+@@ -134,8 +136,7 @@ struct AtracContext {
+     std::uint32_t cursor{};
+     std::uint32_t wraps{};
+     std::uint32_t loops_done{};
+-    std::uint32_t stored_from{};          // file offset of stored[0]
+-    std::vector<std::uint8_t> stored;
++    audio::StoredBytes stored;
+ 
+     // The codec sceAtracGetAtracID was asked for (0x1000 ATRAC3plus, 0x1001
+     // ATRAC3), and, once sceAtracLowLevelInitDecoder has run, the frames the
+@@ -304,11 +305,7 @@ bool load_frame(const psprecomp::GuestMemory &memory, AtracContext &context, std
+     const auto decode = [&](std::int64_t index) {
+         const std::uint64_t offset = track.data_offset + static_cast<std::uint64_t>(index) * track.block_align;
+         if (context.streaming) {
+-            if (offset < context.stored_from ||
+-                offset + track.block_align > context.stored_from + context.stored.size())
+-                return false;
+-            const auto start = context.stored.begin() + static_cast<std::ptrdiff_t>(offset - context.stored_from);
+-            std::copy(start, start + track.block_align, bytes.begin());
++            if (!context.stored.copy(offset, bytes)) return false;
+             return context.decoder.decode(bytes, context.cached.data()) != 0u;
+         }
+         if (offset + track.block_align > std::min(context.buffer_size, track.data_offset + track.data_size)) return false;
+@@ -357,11 +354,7 @@ void trim_stored(AtracContext &context) {
+         const std::uint32_t loop_from = loop_offset(context);
+         keep_from = std::min(keep_from, loop_from > warm_up ? loop_from - warm_up : 0u);
+     }
+-    if (keep_from <= context.stored_from) return;
+-    const std::uint32_t drop = std::min<std::uint32_t>(keep_from - context.stored_from,
+-                                                       static_cast<std::uint32_t>(context.stored.size()));
+-    context.stored.erase(context.stored.begin(), context.stored.begin() + drop);
+-    context.stored_from += drop;
++    context.stored.drop_before(keep_from);
+ }
+ 
+ // Copies `size` bytes the game has just written at `address` as the file's
+@@ -369,10 +362,9 @@ void trim_stored(AtracContext &context) {
+ void store_added(const psprecomp::GuestMemory &memory, AtracContext &context, std::uint32_t address,
+                  std::uint32_t size) {
+     if (context.cursor >= context.written) {
+-        if (context.stored.empty()) context.stored_from = context.written;
+-        const std::size_t at = context.stored.size();
+-        context.stored.resize(at + size);
+-        memory.copy_out(address, std::span(context.stored).subspan(at, size));
++        std::vector<std::uint8_t> bytes(size);
++        memory.copy_out(address, bytes);
++        context.stored.add(context.written, bytes);
+         context.written += size;
+     }
+     context.cursor += size;
+@@ -996,8 +988,7 @@ struct ContextSaved {
+     std::uint32_t cursor{};
+     std::uint32_t wraps{};
+     std::uint32_t loops_done{};
+-    std::uint32_t stored_from{};
+-    std::vector<std::uint8_t> stored;
++    audio::StoredBytes stored;  // its pieces shared, not copied
+     std::uint32_t codec_type{};
+     bool low_level{};
+     std::uint32_t low_level_frame_bytes{};
+@@ -1016,7 +1007,7 @@ void add_atrac_to_snapshots() {
+                 if (c == nullptr) continue;
+                 saved[id] = ContextSaved{c->loaded, c->track, c->buffer, c->buffer_size, c->loop_num, c->position,
+                                          c->host, c->cached_frame, c->cached, c->streaming, c->written, c->cursor,
+-                                         c->wraps, c->loops_done, c->stored_from, c->stored, c->codec_type,
++                                         c->wraps, c->loops_done, c->stored, c->codec_type,
+                                          c->low_level, c->low_level_frame_bytes, c->low_level_out_channels,
+                                          c->made};
+             }
+@@ -1068,7 +1059,6 @@ void add_atrac_to_snapshots() {
+                 live.cursor = c.cursor;
+                 live.wraps = c.wraps;
+                 live.loops_done = c.loops_done;
+-                live.stored_from = c.stored_from;
+                 live.stored = c.stored;
+                 live.codec_type = c.codec_type;
+                 live.low_level = c.low_level;
+-- 
+2.53.0.windows.1
+

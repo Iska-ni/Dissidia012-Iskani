@@ -1,0 +1,47 @@
+From e341e82338b8c403d393ef35d7b2c797f891abbe Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 22:16:49 +1030
+Subject: [PATCH] GE: only the newest 64 finished display lists kept
+
+Finished display lists were dropped only by sceGeDrawSync. A game that
+never waits for all of them at once (Dissidia 012 in battle) piled them
+up, one or two a frame, and every save state copied them all, so a
+save of a rollback battle got slower as the battle went on.
+
+Each list queued now drops the finished lists more than 64 ids older
+than the new one. The PSP has 64 lists and gives a finished one's id out
+again, so a game cannot rely on an older one. A dropped list still reads
+as finished in sceGeListSync, as it did.
+
+Checked in Dissidia 012's online battles on a PC: the media part of the
+saves went from 455 ms to 11 ms in 900 frames; battles against a Steam
+Deck stayed in step to the end.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/hle/hle_media.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/host/hle/hle_media.cpp b/host/hle/hle_media.cpp
+index 5868ee3..95dfcbd 100644
+--- a/host/hle/hle_media.cpp
++++ b/host/hle/hle_media.cpp
+@@ -776,6 +776,15 @@ void register_ge(HleRegistrar &hle) {
+     });
+     const auto enqueue = [](Runtime &rt, AllegrexContext &ctx) {
+         const std::uint32_t id = media().next_ge_list++;
++        // The PSP has 64 display lists and gives a finished one's id out
++        // again. A game that never waits for all of them at once
++        // (sceGeDrawSync, which drops the finished ones) would pile them up
++        // here, one or two a frame, and every save state copies them all: only
++        // the newest 64 finished ones are kept. Asked about later, one dropped
++        // reads as finished (sceGeListSync), as it did.
++        constexpr std::uint32_t kFinishedListsKept = 64u;
++        std::erase_if(media().ge_lists,
++                      [id](const auto &item) { return item.second.done && id - item.first > kFinishedListsKept; });
+         GeList list{};
+         list.pc = arg(ctx, 0) & 0x0FFFFFFFu;
+         list.stall = arg(ctx, 1) & 0x0FFFFFFFu;
+-- 
+2.53.0.windows.1
+

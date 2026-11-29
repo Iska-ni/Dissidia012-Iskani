@@ -8,6 +8,10 @@
 // port/README.md.
 
 #include "checks.hpp"
+#include "audio/stored_bytes.hpp"
+#if defined(D012_TESTS_GUEST_MEMORY)
+#include "psprecomp/guest_memory.hpp"
+#endif
 #include "cheats/cwcheat.hpp"
 #include "d012_battle_cheat_codes.hpp"
 #include "d012_battle_relay.hpp"
@@ -2029,7 +2033,7 @@ void play_ring(RingRun &run) {
         // before_dispatch
         receive(now);
         const bool in = frame < kDelay || held.count(frame) != 0u;
-        if (!run.save_all && (in || (run.skip_also && frame % 50u == 0u))) {
+        if (!run.save_all && ring.any_saved() && (in || (run.skip_also && frame % 50u == 0u))) {
             ring.skip(frame);
             ++run.skipped;
         } else {
@@ -2097,6 +2101,20 @@ void test_rollback_ring() {
     found = ring.find(14u);
     expect(found && found->frame == 13u && *found->state == 130u, "rollback ring: the latest save before the frame");
     expect(!ring.find(12u), "rollback ring: none before the frame");
+
+    // The battle's first frame is saved even with the other's input in, so
+    // later saves have one to share memory with (4.4).
+    Ring fresh;
+    fresh.resize(4u);
+    expect(!fresh.any_saved(), "rollback ring: a new ring has no save, so its first frame is saved");
+    fresh.save(0u) = 1u;
+    for (std::uint32_t f = 1u; f <= 8u; ++f) fresh.skip(f);
+    expect(fresh.any_saved() && !fresh.find(8u),
+           "rollback ring: once a frame is saved, later skips never ask for a whole save again");
+    fresh.resize(4u);
+    expect(fresh.any_saved(), "rollback ring: the same size keeps what it held");
+    fresh.resize(5u);
+    expect(!fresh.any_saved(), "rollback ring: a new size empties it, and its next frame is saved");
 
     RingRun every;
     every.save_all = true;
@@ -2198,6 +2216,150 @@ void test_wrong_parts() {
     b.pad.mouse_yaw = 5;
     expect(wrong_parts(base, b) == (kWrongRightStick | kWrongMouse), "wrong parts: the right stick and the mouse");
 }
+
+// PortableKit's StoredBytes (audio/stored_bytes.hpp, netcode review 4.4): the
+// ATRAC decoder's streamed bytes in shared pieces. Random adds, drops, clears
+// and reads must match one contiguous buffer doing the same (the decoder's
+// copy before), and a copy taken earlier (a save state's) must keep its bytes
+// whatever happens to the live one afterwards.
+void test_stored_bytes() {
+    using portablekit::audio::StoredBytes;
+    struct Flat {  // the decoder's stored bytes before the change
+        std::uint32_t from = 0;
+        std::vector<std::uint8_t> bytes;
+        void add(std::uint32_t at, const std::vector<std::uint8_t> &b) {
+            if (bytes.empty()) from = at;
+            bytes.insert(bytes.end(), b.begin(), b.end());
+        }
+        void drop_before(std::uint32_t offset) {
+            if (offset <= from) return;
+            const std::uint32_t drop = std::min<std::uint32_t>(offset - from, static_cast<std::uint32_t>(bytes.size()));
+            bytes.erase(bytes.begin(), bytes.begin() + drop);
+            from += drop;
+        }
+        bool copy(std::uint64_t offset, std::vector<std::uint8_t> &out) const {
+            if (offset < from || offset + out.size() > from + bytes.size()) return false;
+            std::copy_n(bytes.begin() + static_cast<std::ptrdiff_t>(offset - from), out.size(), out.begin());
+            return true;
+        }
+    };
+    std::uint32_t seed = 0x4C4Bu;
+    const auto next = [&seed](std::uint32_t n) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % n;
+    };
+    StoredBytes live;
+    Flat flat;
+    std::uint32_t written = 0;
+    bool same = true;
+    std::vector<std::pair<StoredBytes, Flat>> saves;
+    std::uint8_t value = 1;
+    for (int step = 0; step < 20000 && same; ++step) {
+        const std::uint32_t what = next(100);
+        if (what < 45) {
+            std::vector<std::uint8_t> b(next(5) == 0 ? 0u : 1u + next(3000));
+            for (std::uint8_t &x : b) x = value++;
+            live.add(written, b);
+            flat.add(written, b);
+            written += static_cast<std::uint32_t>(b.size());
+        } else if (what < 65) {
+            const std::uint32_t to = flat.from + next(static_cast<std::uint32_t>(flat.bytes.size()) + 400u);
+            live.drop_before(to);
+            flat.drop_before(to);
+        } else if (what < 67) {
+            live.clear();
+            flat.bytes.clear();
+            written = flat.from + next(5000);
+        } else if (what < 70) {
+            saves.emplace_back(live, flat);
+            if (saves.size() > 6) saves.erase(saves.begin());
+        } else {
+            const std::uint64_t at = flat.from > 200u ? flat.from - 200u + next(static_cast<std::uint32_t>(flat.bytes.size()) + 400u)
+                                                     : next(static_cast<std::uint32_t>(flat.bytes.size()) + 400u);
+            std::vector<std::uint8_t> a(1u + next(1200)), b(a.size());
+            const bool got_a = live.copy(at, a), got_b = flat.copy(at, b);
+            same = got_a == got_b && (!got_a || a == b);
+        }
+        same = same && live.from() == flat.from && live.size() == flat.bytes.size() &&
+               live.empty() == flat.bytes.empty();
+    }
+    expect(same, "stored bytes: adds, drops, clears and reads match one contiguous buffer");
+    bool saves_kept = true;
+    for (const auto &[s, f] : saves) {
+        std::vector<std::uint8_t> a(f.bytes.size());
+        saves_kept = saves_kept && s.from() == f.from && s.size() == f.bytes.size() &&
+                     (f.bytes.empty() || (s.copy(f.from, a) && a == f.bytes));
+    }
+    expect(saves_kept && !saves.empty(), "stored bytes: a copy taken earlier keeps its bytes");
+}
+
+#if defined(D012_TESTS_GUEST_MEMORY)
+// PortableKit's record of which 64 KiB blocks of guest RAM were written
+// (GuestMemory::take_written_blocks, netcode review 4.4): save states share
+// every block it does not name, so a write it missed would let two copies of a
+// rollback battle part. Writes by the HLE's paths, through a raw pointer, and
+// by the system itself (a pipe read straight into guest RAM) must all show,
+// and nothing else. Where the system cannot tell, every block is named.
+void test_written_blocks() {
+    using psprecomp::GuestMemory;
+    GuestMemory memory(32u * 1024u * 1024u);
+    constexpr std::uint32_t kBlock = GuestMemory::kWrittenBlockBytes;
+    const auto at = [](std::uint32_t block, std::uint32_t offset) {
+        return GuestMemory::kPhysicalBase + block * kBlock + offset;
+    };
+    std::vector<std::uint8_t> written;
+    (void)memory.take_written_blocks(written);  // everything since it began
+    const bool tracked = memory.take_written_blocks(written);
+    std::cout << "written blocks of guest RAM: " << memory.write_tracking() << "\n";
+    if (!tracked) {
+        expect(std::all_of(written.begin(), written.end(), [](std::uint8_t w) { return w == 1u; }),
+               "written blocks: with no record, every block counts as written");
+        return;
+    }
+    expect(std::none_of(written.begin(), written.end(), [](std::uint8_t w) { return w != 0u; }),
+           "written blocks: none after a look with nothing written since");
+    memory.store32(at(5u, 100u), 0x12345678u);
+    const std::uint8_t three[3] = {1u, 2u, 3u};
+    memory.copy_in(at(300u, 7u), three);
+    memory.zero(at(7u, 0u) - 2u, 4u);  // across blocks 6 and 7
+    memory.raw_pointer(at(400u, 64u), 4u)[1] = 9u;
+    // The system's own write: a pipe's bytes read straight into guest RAM.
+    std::uint8_t *target = memory.raw_pointer(at(500u, 4096u), 8u);
+    const std::uint8_t eight[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+    bool piped = false;
+#if defined(_WIN32)
+    HANDLE read_end = nullptr, write_end = nullptr;
+    if (CreatePipe(&read_end, &write_end, nullptr, 0)) {
+        DWORD n = 0;
+        piped = WriteFile(write_end, eight, 8u, &n, nullptr) && ReadFile(read_end, target, 8u, &n, nullptr) && n == 8u;
+        CloseHandle(read_end);
+        CloseHandle(write_end);
+    }
+#else
+    int ends[2];
+    if (pipe(ends) == 0) {
+        piped = write(ends[1], eight, 8u) == 8 && read(ends[0], target, 8u) == 8;
+        close(ends[0]);
+        close(ends[1]);
+    }
+#endif
+    expect(piped && std::memcmp(target, eight, 8u) == 0, "written blocks: the pipe's bytes reached guest RAM");
+    expect(memory.take_written_blocks(written), "written blocks: the record still works");
+    std::vector<std::uint32_t> named;
+    for (std::uint32_t i = 0; i < written.size(); ++i)
+        if (written[i] != 0u) named.push_back(i);
+    const std::vector<std::uint32_t> wanted = {5u, 6u, 7u, 300u, 400u, 500u};
+    expect(named == wanted, "written blocks: exactly the blocks the HLE, a raw pointer and the system wrote");
+    if (named != wanted) {
+        std::cout << "  named:";
+        for (const std::uint32_t b : named) std::cout << " " << b;
+        std::cout << "\n";
+    }
+    (void)memory.take_written_blocks(written);
+    expect(std::none_of(written.begin(), written.end(), [](std::uint8_t w) { return w != 0u; }),
+           "written blocks: a look starts the record again");
+}
+#endif
 
 // The package index and the plan for serving mod files in place of entries
 // (host/d012_package_index.cpp), on a made-up package of four sectors.
@@ -3384,6 +3546,10 @@ int main(int argc, char **argv) {
     test_rollback_ring();
     test_stick_rest();
     test_wrong_parts();
+    test_stored_bytes();
+#if defined(D012_TESTS_GUEST_MEMORY)
+    test_written_blocks();
+#endif
     test_summon_slots();
     test_skill_pages();
     test_jecht_timing();
