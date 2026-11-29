@@ -19,10 +19,13 @@
 # Started by RecompLauncher (RECOMPLAUNCHER=1) there is no setup: the launcher
 # unpacks the AppImage into the game's folder and runs this file for Play and
 # for its setup step (recomplauncher.json), so it runs payload/D012Native with
-# the same arguments. Given RECOMPLAUNCHER_DATA, that is the data directory
-# (D012_DATA_DIR, unless already set), and its first start copies in the data
-# of an earlier copy (launcher_data below). Without RECOMPLAUNCHER=1 none of
-# this runs.
+# the same arguments. The data directory (D012_DATA_DIR, unless already set) is
+# data/ in that folder, where the Windows zip keeps it too: the launcher's
+# backups and cloud saves match the manifest's save folders by their place in
+# its list, so a save made on one system lands where the other one reads it,
+# and the launcher's updates leave data/ alone. Its first start copies in the
+# data of an earlier copy (launcher_data below). Without RECOMPLAUNCHER=1 none
+# of this runs.
 #
 # MIT licence; see README.md at the repository root.
 set -uo pipefail
@@ -30,20 +33,20 @@ set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 payload="$here/payload"
 
-# launcher_data <dir>: true when <dir> is the data directory to use. Its first
-# time, the first of the old places that holds a memory stick (ms0/) is copied
-# into it: payload/data (the program started by hand in the launcher's
-# folder), data/ (the setup run into that folder) or ~/Games/Dissidia012/data
-# (the setup's own folder). Each item is copied to <name>.d012-part, named in
-# the journal, then renamed into place; an item already there is kept, except
-# settings.ini, which the launcher writes before every start and the old one
-# replaces. The mark, written last, says it is done. False while it is not:
-# this start uses the old place (old_data), the items journaled so far are
-# taken out again, and the next start tries again. The old place is only read.
-old_data=""
+# launcher_data <dir>: true once <dir>, the launcher copy's data directory, is
+# ready. Its first time, while it has no memory stick (ms0/) of its own, the
+# first of the old places that has one is copied into it: payload/data (the
+# program started by hand in the launcher's folder) or ~/Games/Dissidia012/data
+# (the setup's own folder). The copied disc image (disc.iso) is left out: the
+# launcher hands the game its disc. Each item is copied to <name>.d012-part,
+# named in the journal, then renamed into place; an item already there is
+# kept, except settings.ini, which the launcher may have written and the old
+# one replaces. The mark, written last, says it is done. False, saying why,
+# when it is not: the items journaled so far are taken out again, and the next
+# start tries again. The old place is only read.
 launcher_data() {
     local data="$1" mark="$1/.copied-old-data" journal="$1/.copying-old-data"
-    local candidate item name
+    local candidate item name old=""
     [[ -e "$mark" ]] && return 0
     shopt -s dotglob nullglob
     undo() {
@@ -57,40 +60,49 @@ launcher_data() {
         rm -rf -- "$data"/*.d012-part
         rm -f -- "$journal"
     }
-    undo
-    for candidate in "$payload/data" "$here/data" ${HOME:+"$HOME/Games/Dissidia012/data"}; do
-        if [[ -d "$candidate/ms0" && "$(readlink -f "$candidate")" != "$(readlink -f "$data")" ]]; then
-            old_data="$candidate"
-            break
+    not_copied() {
+        undo
+        if [[ -n "$old" ]]; then
+            echo "Your saves, settings and mods could not be copied from $old into $data. Nothing in $old was changed. Start the game again to try again." >&2
+        else
+            echo "Cannot write to $data." >&2
         fi
-    done
-    if [[ -n "$old_data" ]]; then
-        : > "$journal" || { undo; return 1; }
-        for item in "$old_data"/*; do
+        return 1
+    }
+    undo
+    if [[ ! -e "$data/ms0" ]]; then
+        for candidate in "$payload/data" ${HOME:+"$HOME/Games/Dissidia012/data"}; do
+            if [[ -d "$candidate/ms0" && "$(readlink -f "$candidate")" != "$(readlink -f "$data")" ]]; then
+                old="$candidate"
+                break
+            fi
+        done
+    fi
+    if [[ -n "$old" ]]; then
+        # The launcher shows this under its setup step while the copy runs.
+        echo "progress 0.000 Copying your saves, settings and mods from $old"
+        : > "$journal" || { not_copied; return 1; }
+        for item in "$old"/*; do
             name="$(basename -- "$item")"
-            [[ "$name" == *$'\n'* || "$name" == *.d012-part || "$name" == .copied-old-data || "$name" == .copying-old-data ]] &&
-                continue
+            [[ "$name" == *$'\n'* || "$name" == *.d012-part || "$name" == .copied-old-data ||
+                "$name" == .copying-old-data || "$name" == disc.iso ]] && continue
             [[ "$name" != settings.ini && ( -e "$data/$name" || -L "$data/$name" ) ]] && continue
-            cp -a -- "$item" "$data/$name.d012-part" &&
+            cp -a --reflink=auto -- "$item" "$data/$name.d012-part" &&
                 printf '%s\n' "$name" >> "$journal" &&
-                mv -fT -- "$data/$name.d012-part" "$data/$name" || { undo; return 1; }
+                mv -fT -- "$data/$name.d012-part" "$data/$name" || { not_copied; return 1; }
         done
         sync -f "$data" 2>/dev/null
     fi
-    : > "$mark.d012-part" && mv -fT -- "$mark.d012-part" "$mark" || { undo; return 1; }
+    : > "$mark.d012-part" && mv -fT -- "$mark.d012-part" "$mark" || { not_copied; return 1; }
     rm -f -- "$journal"
     return 0
 }
 
 if [[ "${RECOMPLAUNCHER:-}" == 1 ]]; then
-    if [[ -n "${RECOMPLAUNCHER_DATA:-}" && -z "${D012_DATA_DIR:-}" ]]; then
-        mkdir -p -- "$RECOMPLAUNCHER_DATA"
-        if launcher_data "$RECOMPLAUNCHER_DATA" || [[ -z "$old_data" ]]; then
-            export D012_DATA_DIR="$RECOMPLAUNCHER_DATA"
-        else
-            echo "Your saves and settings were not all copied into $RECOMPLAUNCHER_DATA; this start uses $old_data, and the next one copies them again." >&2
-            export D012_DATA_DIR="$old_data"
-        fi
+    if [[ -z "${D012_DATA_DIR:-}" ]]; then
+        # Run from payload/, the program would take payload/data.
+        export D012_DATA_DIR="$here/data"
+        mkdir -p -- "$D012_DATA_DIR" && launcher_data "$D012_DATA_DIR" || exit 1
     fi
     # The launcher reads the setup step's progress lines from its output.
     [[ "${1:-}" == --prepare ]] && export D012_KEEP_OUTPUT=1
