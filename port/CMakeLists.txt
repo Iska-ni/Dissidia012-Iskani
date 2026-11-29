@@ -68,6 +68,7 @@ elseif(D012_INSTALLER_BUILD)
     set(d012_game_code "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_game_code.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_game.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_screens.cpp"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_linux_setup.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_code.cpp")
 else()
     set(d012_profile_dir "${D012_WORK_DIR}")

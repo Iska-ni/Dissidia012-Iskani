@@ -82,6 +82,7 @@
 
 #include "app_paths.hpp"
 #include "corpus_library.hpp"
+#include "d012_linux_setup.hpp"
 #include "d012_update_install.hpp"
 #include "install/installer.hpp"
 #include "install/user_data.hpp"
@@ -1625,6 +1626,10 @@ int main(int argc, char **argv) {
     portablekit::install::wait_for_previous_run();
     if (argc == 3 && std::string_view(argv[1]) == "--game") return play_from(argv[0], argv[2]);
     if (argc >= 2 && std::string_view(argv[1]) == "--prepare") return prepare(argc, argv);
+#if defined(__linux__)
+    // The AppImage's setup on the port's own screens (tools/port/linux_setup/AppRun).
+    if (argc >= 2 && std::string_view(argv[1]) == "--linux-setup") return d012::linux_setup::main(argc, argv);
+#endif
     if (argc >= 2 && std::string_view(argv[1]) == "--compile-game") return d012::compile_game::main(argc, argv);
     // An update that stopped half way is finished before the game's code loads.
     if (argc == 1 && d012::update_install::finish_at_start()) return 0;

@@ -17,15 +17,19 @@
 // register_generated_functions() where a port's build would have linked the
 // corpus (portablekit_add_game(... NO_CORPUS)).
 //
-// On Windows a copy without game-code/main.dll makes it itself before the
-// game's code loads (prepare_at_start, the profile's prepare_game): the
-// release's zip unpacked and started by itself, which no setup or launcher
-// compiled, or a copy whose setup compile failed. The first start's own setup
-// screens ask for the disc and then compile, as the setup does; a copy whose
-// disc is set up already compiles on those screens at its next start. A copy
-// whose game-code/ was made for another version (a new zip unpacked over an
-// older one) compiles again at its start too: every start asks the compile's
-// keys first, as the Android app does.
+// On Windows and Linux a copy without game-code/main.dll (main.so) makes it
+// itself before the game's code loads (prepare_at_start, the profile's
+// prepare_game): the release's zip unpacked and started by itself, which no
+// setup or launcher compiled, a copy whose setup compile failed, or on Linux
+// the copy the AppImage's setup screens just installed
+// (d012_linux_setup.cpp). The first start's own setup screens ask for the
+// disc and then compile, as the setup does; a copy whose disc is set up
+// already compiles on those screens at its next start. A copy whose
+// game-code/ was made for another version (a new zip unpacked over an older
+// one, a newer setup run into its folder) compiles again at its start too:
+// every start asks the compile's keys first, as the Android app does. On
+// Linux a compile at a start then refreshes the setup's menu entry, so the
+// desktop shows the icon the compile wrote.
 //
 // MIT licence; see port/README.md.
 
@@ -38,6 +42,9 @@
 #include "psprecomp/corpus_abi.hpp"
 
 #include "d012_compile_screens.hpp"
+#if defined(__linux__) && !defined(PORTABLEKIT_ANDROID_APP)
+#include "d012_linux_setup.hpp"
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -47,7 +54,7 @@
 #include <iostream>
 #include <string>
 
-#if defined(_WIN32) && !defined(PORTABLEKIT_ANDROID_APP)
+#if !defined(PORTABLEKIT_ANDROID_APP)
 namespace d012::compile_game {
 // host/d012_compile_game.cpp: --compile-game's steps in this process.
 int run_here(bool check_only, std::function<void(const std::string &, unsigned)> listener,
@@ -88,14 +95,21 @@ void say(const std::string &message) {
 
 } // namespace
 
-#if defined(_WIN32) && !defined(PORTABLEKIT_ANDROID_APP)
+#if !defined(PORTABLEKIT_ANDROID_APP)
+
+// The main executable's corpus library.
+#if defined(_WIN32)
+constexpr const char *kMainLibrary = "main.dll";
+#else
+constexpr const char *kMainLibrary = "main.so";
+#endif
 
 bool prepare_at_start(portablekit::install::InstallerUi *given, const std::filesystem::path &,
                       const std::filesystem::path &) {
     // Another folder (a developer's test) is not one --compile-game writes.
     if (game_code_override() != nullptr) return true;
     std::error_code ec;
-    const bool made = std::filesystem::is_regular_file(directory() / "main.dll", ec);
+    const bool made = std::filesystem::is_regular_file(directory() / kMainLibrary, ec);
     if (made) {
         // Made for another version, or from another disc: a new version's
         // zip unpacked over an older copy keeps the older game-code/. The
@@ -112,7 +126,7 @@ bool prepare_at_start(portablekit::install::InstallerUi *given, const std::files
         }
         std::cout << "[game-code] the game's code was made for another version: compiling it again" << std::endl;
     } else {
-        std::cout << "[game-code] " << (directory() / "main.dll").string()
+        std::cout << "[game-code] " << (directory() / kMainLibrary).string()
                   << " is missing: compiling the game's code from the disc" << std::endl;
     }
     // The setup's screens when the first start's setup asks, or our own.
@@ -121,7 +135,12 @@ bool prepare_at_start(portablekit::install::InstallerUi *given, const std::files
         [](portablekit::install::InstallerUi *, const compile_screens::Hooks &hooks) {
             return compile_game::run_here(false, hooks.listener, hooks.stop);
         });
-    if (result.outcome == compile_screens::Outcome::Done) return true;
+    if (result.outcome == compile_screens::Outcome::Done) {
+#if defined(__linux__)
+        d012::linux_setup::refresh_menu_entry();
+#endif
+        return true;
+    }
     if (result.outcome == compile_screens::Outcome::Failed)
         portablekit::install::report_problem(
             "The game could not be made",

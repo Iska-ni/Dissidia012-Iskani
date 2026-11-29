@@ -89,6 +89,7 @@ chooses between with **Menu theme**, on the System page in a Menu section of its
 Saves. A change recolours every screen at once, so the menu is its own preview. The choice is saved as
 `ui.menu_theme` (the theme's key; empty means the first), and `D012_MENU_THEME=<key>` sets it for a run. The theme
 applies to every screen of the port's own (the setup, the file browser, the save screens), not only the menu.
+On Linux the AppImage's setup asks where to install on these screens too, before the game's own setup asks for the disc (`host/d012_linux_setup.cpp`).
 
 Dissidia's themes are `kMenuColours` in `d012_profile.cpp`. All of them share the faces below and the diamond on the
 left edge of the focused row's bar; they differ only in colour.

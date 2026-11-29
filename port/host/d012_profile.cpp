@@ -43,6 +43,15 @@ bool prepare(portablekit::install::InstallerUi *ui, const std::filesystem::path 
 }
 #elif defined(__linux__) && defined(D012_INSTALLER_BUILD)
 #include "d012_update_install.hpp"
+#include <filesystem>
+namespace portablekit::install {
+class InstallerUi;
+}
+namespace d012::game_code {
+// d012_game_code.cpp
+bool prepare_at_start(portablekit::install::InstallerUi *ui, const std::filesystem::path &executable,
+                      const std::filesystem::path &disc_image);
+}
 #elif defined(_WIN32) && defined(D012_INSTALLER_BUILD)
 #include <filesystem>
 namespace portablekit::install {
@@ -68,6 +77,7 @@ bool prepare_game(portablekit::install::InstallerUi *ui, const std::filesystem::
     if (!d012::device_compile::prepare(ui, executable, disc_image)) return false;
 #elif defined(__linux__)
     if (!d012::update_install::prepare_after_update(ui, executable, disc_image)) return false;
+    if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
 #elif defined(_WIN32)
     if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
 #endif
