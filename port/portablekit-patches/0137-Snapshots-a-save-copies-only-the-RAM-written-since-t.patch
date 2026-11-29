@@ -1,0 +1,850 @@
+From 8f1d9bbec035e6324a179f82e7d1c2c2c0971211 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 22:16:50 +1030
+Subject: [PATCH] Snapshots: a save copies only the RAM written since the last
+
+A save state copied all of guest RAM (41 MiB kept) and a restore copied
+it back: 3.4 ms and 3 ms on a PC, about 5 ms each on a Steam Deck. In a
+rollback battle a frame writes about 5% of RAM.
+
+Kept RAM is now held in pieces of up to 64 KiB, cut where the written
+blocks begin. A state shares every piece of the last state saved or
+restored (the base) that has not been written since, and a save copies
+only the written pieces; a restore copies back only those and the pieces
+that differ between the base and the state. A piece no state holds any
+more is used again. States stay independent of each other.
+
+Which blocks were written comes from the system,
+GuestMemory::take_written_blocks(). Guest RAM and VRAM are now whole
+pages of their own (GuestPageAllocator). Windows: VirtualAlloc with
+MEM_WRITE_WATCH, read and reset by GetWriteWatch. Linux, not Android:
+userfaultfd's asynchronous write protection on guest RAM
+(UFFD_FEATURE_WP_ASYNC, user mode only, so no privilege), read and
+protected again by PAGEMAP_SCAN (kernel 6.7 on). Anywhere else, or when
+a step fails, every block counts as written: the full copy, as before.
+PSPRECOMP_NO_WRITE_TRACKING=1 turns it off. Writes the system sees
+include its own (file reads into guest memory).
+
+A missed write would let two copies of a rollback battle part, so each
+save compares four of the pieces it shares with RAM, in turn (about
+0.02 ms). A mismatch is logged and the rest of the run copies all of
+RAM. <PREFIX>_SNAPSHOT_VERIFY=1 compares every shared piece.
+snapshot::take_profile() gives the time each part of the saves and
+restores took, the pieces copied, how writes are known and the pieces
+checked, for logs.
+
+Checked with Dissidia 012:
+- A test writes to a 32 MiB guest through the HLE's paths, a raw pointer
+  and a pipe read by the system straight into guest RAM, and the written
+  blocks must be exactly those. It passes on Windows (write watch) and on
+  the Steam Deck (Linux 7.2.7, page scan); WSL's Linux 5.15 has no
+  asynchronous write protection and passes on the full copy.
+- Two online copies on one PC, 4,500 frames, nearly every frame saved: a
+  save 4.4 to 0.75 ms, a restore 3.5 to 1.3 ms; with every shared piece
+  compared (about 546,000 each 900 frames), none had changed unreported.
+- Online battles against a Steam Deck: a save 5.9 to about 1.5 ms, a
+  restore 5.1 to 1.7-1.8 ms; 540 spot checks, none wrong; in step to the end.
+- Not tried on Android, where the full copy is expected.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/snapshot.cpp                  | 276 +++++++++++++++++++++++++----
+ host/snapshot.hpp                  |  21 +++
+ include/psprecomp/guest_memory.hpp |  47 ++++-
+ src/guest_memory.cpp               | 251 +++++++++++++++++++++++++-
+ 4 files changed, 552 insertions(+), 43 deletions(-)
+
+diff --git a/host/snapshot.cpp b/host/snapshot.cpp
+index 5a10eb8..2b332a8 100644
+--- a/host/snapshot.cpp
++++ b/host/snapshot.cpp
+@@ -4,6 +4,8 @@
+ #include "profile.hpp"
+ 
+ #include <algorithm>
++#include <chrono>
++#include <cstring>
+ #include <iostream>
+ #include <span>
+ #include <utility>
+@@ -23,6 +25,24 @@ std::vector<Participant> &participants() {
+     return list;
+ }
+ 
++// take_profile()'s sums, and each participant's time by index.
++Profile &profile() {
++    static Profile p;
++    return p;
++}
++std::vector<double> &part_ms() {
++    static std::vector<double> ms;
++    return ms;
++}
++
++using Clock = std::chrono::steady_clock;
++double ms_since(Clock::time_point &at) {
++    const Clock::time_point now = Clock::now();
++    const double ms = std::chrono::duration<double, std::milli>(now - at).count();
++    at = now;
++    return ms;
++}
++
+ // The parts of RAM states keep, as offsets into GuestMemory::bytes(); null:
+ // all of it.
+ using Ranges = std::vector<Range>;
+@@ -31,11 +51,70 @@ std::shared_ptr<const Ranges> &kept() {
+     return ranges;
+ }
+ 
++// Kept RAM is held in pieces, cut where the system's written blocks
++// (GuestMemory::take_written_blocks) begin, so that each piece lies in one
++// block. A piece never changes once a state holds it, and a state shares
++// every piece of the state RAM last matched (the base) that has not been
++// written since: a save copies only the written pieces, and a restore copies
++// back only those and the ones that differ between the base and the state.
++constexpr std::uint64_t kBlockBytes = psprecomp::GuestMemory::kWrittenBlockBytes;
++
++struct Piece {
++    std::uint32_t offset{};  // into RAM
++    std::uint32_t length{};
++    std::uint32_t block{};   // the written block it lies in
++};
++
++struct Layout {
++    std::shared_ptr<const Ranges> ranges;
++    std::size_t ram_size{};
++    std::vector<Piece> pieces;
++};
++
++struct Block {
++    explicit Block(std::size_t n) : length(n), bytes(new std::uint8_t[n]) {}
++    std::size_t length;
++    std::unique_ptr<std::uint8_t[]> bytes;
++};
++
++// The pieces of the RAM kept now.
++std::shared_ptr<const Layout> current_layout(const psprecomp::GuestMemory &memory) {
++    static std::shared_ptr<const Layout> cached;
++    const std::shared_ptr<const Ranges> ranges = kept();
++    const std::size_t ram_size = memory.bytes().size();
++    if (cached && cached->ranges == ranges && cached->ram_size == ram_size) return cached;
++    auto layout = std::make_shared<Layout>();
++    layout->ranges = ranges;
++    layout->ram_size = ram_size;
++    const auto cut = [&](std::uint64_t from, std::uint64_t length) {
++        const std::uint64_t end = from + length;
++        while (from < end) {
++            const std::uint64_t block = from / kBlockBytes;
++            const std::uint64_t next = std::min(end, (block + 1u) * kBlockBytes);
++            layout->pieces.push_back(Piece{static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(next - from),
++                                           static_cast<std::uint32_t>(block)});
++            from = next;
++        }
++    };
++    if (!ranges) {
++        cut(0u, ram_size);
++    } else {
++        for (const Range &r : *ranges) cut(r.address, r.length);
++    }
++    cached = layout;
++    return cached;
++}
++
++std::vector<std::uint8_t> &written_scratch() {
++    static std::vector<std::uint8_t> written;
++    return written;
++}
++
+ } // namespace
+ 
+-struct State {
+-    std::shared_ptr<const Ranges> ranges;  // the parts `ram` holds, back to back; null: all of RAM
+-    std::vector<std::uint8_t> ram;
++struct State : std::enable_shared_from_this<State> {
++    std::shared_ptr<const Layout> layout;
++    std::vector<std::shared_ptr<Block>> ram;  // one for each of layout's pieces
+     std::vector<std::uint8_t> vram;
+     psprecomp::AllegrexContext cpu;
+     std::uint64_t starvation_phase{};
+@@ -45,6 +124,32 @@ struct State {
+     std::vector<std::any> parts;
+ };
+ 
++namespace {
++// The state RAM matched when the written blocks were last taken: the last
++// state saved or restored.
++std::weak_ptr<const State> &base() {
++    static std::weak_ptr<const State> state;
++    return state;
++}
++
++// A piece a save shares must match RAM; one that does not is a write the
++// system did not report, which would let two copies of a rollback battle
++// part. Each save compares a few shared pieces, in turn, with RAM
++// (kSpotChecks, a few hundredths of a millisecond), and the first mismatch
++// stops trusting the system's report for the rest of the run: every save
++// then copies all of RAM, as before. <PREFIX>_SNAPSHOT_VERIFY=1 compares every
++// shared piece, for testing.
++bool verifying() {
++    static const bool on = env("SNAPSHOT_VERIFY") != nullptr;
++    return on;
++}
++constexpr std::size_t kSpotChecks = 4u;
++bool &report_trusted() {
++    static bool trusted = true;
++    return trusted;
++}
++} // namespace
++
+ void set_ram_ranges(std::vector<Range> ranges) {
+     if (ranges.empty() || env("SNAPSHOT_ALL_RAM") != nullptr) {
+         kept().reset();
+@@ -94,52 +199,163 @@ std::shared_ptr<const State> save(psprecomp::Runtime &runtime) {
+ void save_into(psprecomp::Runtime &runtime, std::shared_ptr<State> &into) {
+     if (!into) into = std::make_shared<State>();
+     State *state = into.get();
+-    const std::vector<std::uint8_t> &ram = runtime.memory().bytes();
+-    state->ranges = kept();
+-    if (!state->ranges) {
+-        state->ram.assign(ram.begin(), ram.end());
+-    } else {
+-        // Copied straight in: a resize would fill a new state's buffer with
+-        // zeros first. A reused one keeps its capacity.
+-        state->ram.clear();
+-        state->ram.reserve(kept_ram_bytes(runtime));
+-        for (const Range &r : *state->ranges)
+-            state->ram.insert(state->ram.end(), ram.begin() + r.address, ram.begin() + r.address + r.length);
++    psprecomp::GuestMemory &memory = runtime.memory();
++    const std::uint8_t *ram = memory.bytes().data();
++    Profile &prof = profile();
++    if (prof.tracking.empty()) prof.tracking = memory.write_tracking();
++    Clock::time_point at = Clock::now();
++
++    std::vector<std::uint8_t> &written = written_scratch();
++    const bool tracked = memory.take_written_blocks(written) && report_trusted();
++    const std::shared_ptr<const Layout> layout = current_layout(memory);
++    std::shared_ptr<const State> from = base().lock();
++    if (!tracked || !from || from->layout != layout) from.reset();
++    // This state's pieces before: one nothing else holds is used again for a
++    // piece that is copied. When this state is the base itself, they are the
++    // base's pieces too.
++    std::vector<std::shared_ptr<Block>> old = std::move(state->ram);
++    const std::vector<std::shared_ptr<Block>> *from_ram = from ? (from.get() == state ? &old : &from->ram) : nullptr;
++    state->layout = layout;
++    state->ram.assign(layout->pieces.size(), nullptr);
++    std::uint32_t copied = 0;
++    for (std::size_t i = 0; i < layout->pieces.size(); ++i) {
++        const Piece &p = layout->pieces[i];
++        if (from_ram != nullptr && written[p.block] == 0u) {
++            state->ram[i] = (*from_ram)[i];
++            continue;
++        }
++        std::shared_ptr<Block> block;
++        if (i < old.size() && old[i] && old[i].use_count() == 1 && old[i]->length == p.length)
++            block = std::move(old[i]);
++        else
++            block = std::make_shared<Block>(p.length);
++        std::memcpy(block->bytes.get(), ram + p.offset, p.length);
++        state->ram[i] = std::move(block);
++        ++copied;
+     }
+-    state->vram.assign(runtime.memory().vram_bytes().begin(), runtime.memory().vram_bytes().end());
++    old.clear();
++    prof.save_ram_ms += ms_since(at);
++    prof.pieces = layout->pieces.size();
++    prof.save_copied += copied;
++    prof.save_copied_most = std::max(prof.save_copied_most, copied);
++    if (from_ram != nullptr) {
++        // Every shared piece when verifying, else the next few in turn.
++        static std::size_t next = 0;
++        const std::size_t count = layout->pieces.size();
++        std::size_t checks = verifying() ? count : kSpotChecks;
++        for (std::size_t n = 0; n < count && checks != 0u; ++n) {
++            const std::size_t i = verifying() ? n : (next + n) % count;
++            const Piece &p = layout->pieces[i];
++            if (written[p.block] != 0u) continue;
++            --checks;
++            ++prof.verified;
++            if (!verifying()) next = (i + 1u) % count;
++            if (std::memcmp(state->ram[i]->bytes.get(), ram + p.offset, p.length) == 0) continue;
++            if (++prof.missed <= 10u)
++                std::cerr << "[snapshot] RAM at 0x" << std::hex
++                          << (psprecomp::GuestMemory::kPhysicalBase + p.offset) << std::dec
++                          << " changed without the system reporting a write; from now on every save copies all of"
++                             " RAM\n";
++            if (!verifying()) {
++                // This state's shared pieces may be wrong too: all of it again.
++                report_trusted() = false;
++                for (std::size_t j = 0; j < count; ++j) {
++                    const Piece &q = layout->pieces[j];
++                    auto block = std::make_shared<Block>(q.length);
++                    std::memcpy(block->bytes.get(), ram + q.offset, q.length);
++                    state->ram[j] = std::move(block);
++                }
++                break;
++            }
++        }
++        if (verifying()) (void)ms_since(at);  // not part of a save's cost
++    }
++    base() = into;
++
++    state->vram.assign(memory.vram_bytes().begin(), memory.vram_bytes().end());
++    prof.save_vram_ms += ms_since(at);
+     state->cpu = runtime.cpu();
+     state->starvation_phase = runtime.starvation_phase();
+     state->thread_uid = psprecomp::runtime_thread_uid();
+     state->thread_name = psprecomp::runtime_thread_name();
+     state->kernel = kernel().save_state();
++    prof.save_kernel_ms += ms_since(at);
++    const Clock::time_point parts_began = at;
++    // Freeing the parts this state held before counts for the parts as a
++    // whole, not for the first of them.
+     state->parts.clear();
+     state->parts.reserve(participants().size());
+-    for (const Participant &p : participants()) state->parts.push_back(p.save());
++    part_ms().resize(participants().size());
++    (void)ms_since(at);
++    for (std::size_t i = 0; i < participants().size(); ++i) {
++        state->parts.push_back(participants()[i].save());
++        part_ms()[i] += ms_since(at);
++    }
++    prof.save_parts_ms += std::chrono::duration<double, std::milli>(at - parts_began).count();
++    ++prof.saves;
+ }
+ 
+ void restore(psprecomp::Runtime &runtime, const State &state, bool keep_pacing) {
+     psprecomp::GuestMemory &memory = runtime.memory();
+-    if (!state.ranges) {
+-        memory.restore_bytes(state.ram, state.vram);
+-    } else {
+-        // In place, as restore_bytes does: recompiled code holds pointers
+-        // into guest memory.
+-        memory.copy_in(psprecomp::GuestMemory::kVramPhysicalBase, state.vram);
+-        std::size_t at = 0;
+-        for (const Range &r : *state.ranges) {
+-            memory.copy_in(psprecomp::GuestMemory::kPhysicalBase + r.address,
+-                           std::span<const std::uint8_t>(state.ram.data() + at, r.length));
+-            at += r.length;
+-        }
++    Profile &prof = profile();
++    Clock::time_point at = Clock::now();
++    // In place: recompiled code holds pointers into guest memory.
++    memory.copy_in(psprecomp::GuestMemory::kVramPhysicalBase, state.vram);
++    prof.restore_vram_ms += ms_since(at);
++
++    std::vector<std::uint8_t> &written = written_scratch();
++    const bool tracked = memory.take_written_blocks(written) && report_trusted();
++    std::shared_ptr<const State> from = base().lock();
++    if (!tracked || !from || from->layout != state.layout) from.reset();
++    std::uint32_t copied = 0;
++    for (std::size_t i = 0; i < state.layout->pieces.size(); ++i) {
++        const Piece &p = state.layout->pieces[i];
++        // Unwritten since the base, and the base holds this very piece: RAM
++        // already has it.
++        if (from && written[p.block] == 0u && from->ram[i] == state.ram[i]) continue;
++        memory.copy_in(psprecomp::GuestMemory::kPhysicalBase + p.offset,
++                       std::span<const std::uint8_t>(state.ram[i]->bytes.get(), p.length));
++        ++copied;
+     }
++    // Those copies were not the game's writes: RAM is now the state's.
++    (void)memory.take_written_blocks(written);
++    base() = state.shared_from_this();
++    prof.restore_ram_ms += ms_since(at);
++    prof.restore_copied += copied;
++    prof.restore_copied_most = std::max(prof.restore_copied_most, copied);
++
+     runtime.cpu() = state.cpu;
+     runtime.set_starvation_phase(state.starvation_phase);
+     psprecomp::set_runtime_thread_identity(state.thread_uid, state.thread_name);
+     kernel().restore_state(*state.kernel, keep_pacing);
++    prof.restore_kernel_ms += ms_since(at);
+     const std::vector<Participant> &list = participants();
+-    for (std::size_t i = 0; i < list.size() && i < state.parts.size(); ++i) list[i].restore(state.parts[i]);
++    part_ms().resize(list.size());
++    const Clock::time_point parts_began = at;
++    for (std::size_t i = 0; i < list.size() && i < state.parts.size(); ++i) {
++        list[i].restore(state.parts[i]);
++        part_ms()[i] += ms_since(at);
++    }
++    prof.restore_parts_ms += std::chrono::duration<double, std::milli>(at - parts_began).count();
++    ++prof.restores;
+ }
+ 
+-std::size_t size(const State &state) { return state.ram.size() + state.vram.size(); }
++std::size_t size(const State &state) {
++    std::size_t total = state.vram.size();
++    for (const Piece &p : state.layout->pieces) total += p.length;
++    return total;
++}
++
++Profile take_profile() {
++    Profile out = profile();
++    const std::vector<Participant> &list = participants();
++    for (std::size_t i = 0; i < part_ms().size() && i < list.size(); ++i)
++        out.parts.emplace_back(list[i].name, part_ms()[i]);
++    const std::string tracking = profile().tracking;
++    profile() = Profile{};
++    profile().tracking = tracking;
++    std::fill(part_ms().begin(), part_ms().end(), 0.0);
++    return out;
++}
+ 
+ } // namespace portablekit::snapshot
+diff --git a/host/snapshot.hpp b/host/snapshot.hpp
+index 31c05bb..f3c9c09 100644
+--- a/host/snapshot.hpp
++++ b/host/snapshot.hpp
+@@ -25,6 +25,7 @@
+ #include <functional>
+ #include <memory>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ namespace portablekit::snapshot {
+@@ -65,4 +66,24 @@ void restore(psprecomp::Runtime &runtime, const State &state, bool keep_pacing =
+ // The bytes a state keeps, for logs.
+ [[nodiscard]] std::size_t size(const State &state);
+ 
++// Where saves and restores spend their time, summed since the last
++// take_profile(), for logs: guest RAM, VRAM, the kernel's objects, and the
++// participants. Kept RAM is held in pieces of up to 64 KiB, and a save or a
++// restore copies only those written since the last one (as the system reports
++// writes: `tracking`, GuestMemory::write_tracking) or that differ. With
++// <PREFIX>_SNAPSHOT_VERIFY=1 each save also compares every piece it shares with
++// RAM, and `missed` counts any the system's report left out.
++struct Profile {
++    std::uint64_t saves = 0, restores = 0;
++    double save_ram_ms = 0, save_vram_ms = 0, save_kernel_ms = 0, save_parts_ms = 0;
++    double restore_ram_ms = 0, restore_vram_ms = 0, restore_kernel_ms = 0, restore_parts_ms = 0;
++    std::vector<std::pair<std::string, double>> parts;  // each participant's save + restore time
++    std::string tracking;
++    std::uint64_t pieces = 0;                            // kept RAM's pieces
++    std::uint64_t save_copied = 0, restore_copied = 0;   // pieces copied, summed
++    std::uint32_t save_copied_most = 0, restore_copied_most = 0;
++    std::uint64_t verified = 0, missed = 0;
++};
++[[nodiscard]] Profile take_profile();
++
+ } // namespace portablekit::snapshot
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index e0b23cb..eb06411 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -6,12 +6,32 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <memory>
+ #include <span>
+ #include <string>
+ #include <vector>
+ 
+ namespace psprecomp {
+ 
++// Host memory for guest RAM and VRAM: whole pages of their own, so that the
++// system can say which were written since it last asked
++// (GuestMemory::take_written_blocks); on Windows with a write watch.
++[[nodiscard]] void *allocate_guest_pages(std::size_t bytes);
++void free_guest_pages(void *pointer, std::size_t bytes) noexcept;
++
++template <class T> struct GuestPageAllocator {
++    using value_type = T;
++    GuestPageAllocator() noexcept = default;
++    template <class U> GuestPageAllocator(const GuestPageAllocator<U> &) noexcept {}
++    [[nodiscard]] T *allocate(std::size_t n) { return static_cast<T *>(allocate_guest_pages(n * sizeof(T))); }
++    void deallocate(T *pointer, std::size_t n) noexcept { free_guest_pages(pointer, n * sizeof(T)); }
++    template <class U> bool operator==(const GuestPageAllocator<U> &) const noexcept { return true; }
++};
++
++using GuestBytes = std::vector<std::uint8_t, GuestPageAllocator<std::uint8_t>>;
++
++struct GuestWriteTracker;
++
+ // Each generated AOT unit is one enormous function, and MSVC stops inlining
+ // into a caller that large -- measured: moving the fast paths into this header
+ // grew the linked image by only 2 KB, so the calls survived.  Roughly a third of
+@@ -31,6 +51,7 @@ public:
+     static constexpr std::uint32_t kPhysicalBase = 0x08000000u;
+ 
+     explicit GuestMemory(std::uint32_t size_bytes = 32u * 1024u * 1024u);
++    ~GuestMemory();
+ 
+     // The AOT fast paths below index cached region pointers, so an instance may
+     // not be relocated after construction.  Runtime owns exactly one by value
+@@ -167,13 +188,25 @@ public:
+     void zero(std::uint32_t address, std::size_t length);
+ 
+     [[nodiscard]] std::string read_c_string(std::uint32_t address, std::size_t max_length = 256u) const;
+-    [[nodiscard]] const std::vector<std::uint8_t> &bytes() const noexcept;
+-    [[nodiscard]] const std::vector<std::uint8_t> &vram_bytes() const noexcept;
++    [[nodiscard]] const GuestBytes &bytes() const noexcept;
++    [[nodiscard]] const GuestBytes &vram_bytes() const noexcept;
+     // Puts back RAM and VRAM as bytes() and vram_bytes() held them (a save
+     // state, host/snapshot.hpp): copied in place, since recompiled code holds
+     // pointers into them. The sizes must match.
+     void restore_bytes(const std::vector<std::uint8_t> &ram, const std::vector<std::uint8_t> &vram);
+ 
++    // Which blocks of RAM (kWrittenBlockBytes each, from its start) have been
++    // written since the last call, by anything (the game, the HLE, the
++    // system's own file reads), as the system records it: `written[i]` is 1
++    // for each written block. False, with every block marked, when this system
++    // cannot tell (no write watch, an older kernel, Android); a save state
++    // then copies all of RAM. PSPRECOMP_NO_WRITE_TRACKING=1 turns it off.
++    static constexpr std::uint32_t kWrittenBlockBytes = 64u * 1024u;
++    bool take_written_blocks(std::vector<std::uint8_t> &written);
++    // How take_written_blocks knows, for logs: "Windows write watch",
++    // "Linux page scan", or why it does not.
++    [[nodiscard]] const std::string &write_tracking() const noexcept;
++
+ private:
+     enum class Region { Vram, Ram };
+     struct ResolvedAddress {
+@@ -184,8 +217,8 @@ private:
+     [[nodiscard]] ResolvedAddress resolve(std::uint32_t address, std::size_t length) const;
+     [[nodiscard]] bool is_vram_window(std::uint32_t canonical_address) const noexcept;
+     [[nodiscard]] std::size_t vram_offset(std::uint32_t canonical_address) const noexcept;
+-    [[nodiscard]] const std::vector<std::uint8_t> &region_bytes(Region region) const noexcept;
+-    [[nodiscard]] std::vector<std::uint8_t> &region_bytes(Region region) noexcept;
++    [[nodiscard]] const GuestBytes &region_bytes(Region region) const noexcept;
++    [[nodiscard]] GuestBytes &region_bytes(Region region) noexcept;
+ 
+     // Canonicalize and rebase in one step.  An address below kPhysicalBase --
+     // EDRAM included -- wraps to a value far above any RAM size, so a single
+@@ -232,8 +265,8 @@ private:
+     void aot_store16_slow(std::uint32_t address, std::uint16_t value);
+     void aot_store32_slow(std::uint32_t address, std::uint32_t value);
+ 
+-    std::vector<std::uint8_t> vram_;
+-    std::vector<std::uint8_t> bytes_;
++    GuestBytes vram_;
++    GuestBytes bytes_;
+     // Cached view of bytes_ for the inline fast paths.  Neither region is ever
+     // resized after construction, so these stay valid for the object's life.
+     //
+@@ -248,6 +281,8 @@ private:
+     std::uint32_t ram_limit16_{};
+     std::uint32_t ram_limit32_{};
+     bool write_watch_enabled_{};
++    // take_written_blocks's system handles (guest_memory.cpp).
++    std::unique_ptr<GuestWriteTracker> tracker_;
+ };
+ 
+ } // namespace psprecomp
+diff --git a/src/guest_memory.cpp b/src/guest_memory.cpp
+index 4bfdc7a..4e824c3 100644
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -3,14 +3,120 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cerrno>
+ #include <chrono>
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+ #include <limits>
++#include <new>
++
++#if defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#else
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#if defined(__linux__) && !defined(__ANDROID__)
++#include <linux/userfaultfd.h>
++#include <sys/syscall.h>
++#endif
++#endif
+ 
+ namespace psprecomp {
+ 
++void *allocate_guest_pages(std::size_t bytes) {
++    if (bytes == 0u) bytes = 1u;
++#if defined(_WIN32)
++    void *pointer = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
++    if (pointer == nullptr) pointer = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++    if (pointer == nullptr) throw std::bad_alloc();
++    return pointer;
++#else
++    void *pointer = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (pointer == MAP_FAILED) throw std::bad_alloc();
++#if defined(MADV_NOHUGEPAGE)
++    // Small pages, so that a written page is 4 KiB and not 2 MiB.
++    (void)madvise(pointer, bytes, MADV_NOHUGEPAGE);
++#endif
++    return pointer;
++#endif
++}
++
++void free_guest_pages(void *pointer, std::size_t bytes) noexcept {
++    if (pointer == nullptr) return;
++#if defined(_WIN32)
++    (void)bytes;
++    VirtualFree(pointer, 0, MEM_RELEASE);
++#else
++    munmap(pointer, bytes == 0u ? 1u : bytes);
++#endif
++}
++
++#if defined(__linux__) && !defined(__ANDROID__)
++namespace {
++// Linux 6.7's page scan (uapi linux/fs.h), named here because the build's
++// headers are older.
++struct PageRegion {
++    std::uint64_t start;
++    std::uint64_t end;
++    std::uint64_t categories;
++};
++struct PageScan {
++    std::uint64_t size;
++    std::uint64_t flags;
++    std::uint64_t start;
++    std::uint64_t end;
++    std::uint64_t walk_end;
++    std::uint64_t vec;
++    std::uint64_t vec_len;
++    std::uint64_t max_pages;
++    std::uint64_t category_inverted;
++    std::uint64_t category_mask;
++    std::uint64_t category_anyof_mask;
++    std::uint64_t return_mask;
++};
++static_assert(sizeof(PageScan) == 96u);
++constexpr unsigned long kPagemapScan = _IOWR('f', 16, PageScan);
++constexpr std::uint64_t kScanWpMatching = 1u << 0;
++constexpr std::uint64_t kScanCheckWpAsync = 1u << 1;
++constexpr std::uint64_t kPageIsWritten = 1u << 1;
++constexpr std::uint64_t kFeatureWpUnpopulated = 1u << 13;
++constexpr std::uint64_t kFeatureWpAsync = 1u << 15;
++constexpr int kUserModeOnly = 1;  // UFFD_USER_MODE_ONLY
++} // namespace
++#endif
++
++struct GuestWriteTracker {
++    bool works = false;
++    std::string how;
++#if defined(_WIN32)
++    std::vector<void *> pages;
++#elif defined(__linux__) && !defined(__ANDROID__)
++    int uffd = -1;
++    int pagemap = -1;
++    std::vector<PageRegion> regions;
++#endif
++    ~GuestWriteTracker() {
++#if defined(__linux__) && !defined(__ANDROID__)
++        if (pagemap >= 0) close(pagemap);
++        if (uffd >= 0) close(uffd);
++#endif
++    }
++};
++
++namespace {
++// Starts the system's record of writes to [base, base + bytes).
++std::unique_ptr<GuestWriteTracker> start_write_tracker(std::uint8_t *base, std::size_t bytes);
++} // namespace
++
+ // Declared in runtime.hpp/runtime.cpp.  guest_memory.cpp intentionally avoids
+ // including runtime.hpp because Runtime owns a GuestMemory instance.
+ std::int32_t runtime_thread_uid() noexcept;
+@@ -113,6 +219,137 @@ GuestMemory::GuestMemory(std::uint32_t size_bytes)
+     ram_limit8_ = size_bytes - 1u;
+     ram_limit16_ = size_bytes - 2u;
+     ram_limit32_ = size_bytes - 4u;
++    tracker_ = start_write_tracker(bytes_.data(), bytes_.size());
++}
++
++GuestMemory::~GuestMemory() = default;
++
++namespace {
++std::unique_ptr<GuestWriteTracker> start_write_tracker(std::uint8_t *base, std::size_t bytes) {
++    auto tracker = std::make_unique<GuestWriteTracker>();
++    if (const char *off = std::getenv("PSPRECOMP_NO_WRITE_TRACKING"); off != nullptr && *off != '\0' && *off != '0') {
++        tracker->how = "off (PSPRECOMP_NO_WRITE_TRACKING)";
++        return tracker;
++    }
++#if defined(_WIN32)
++    tracker->pages.resize(bytes / 4096u + 1u);
++    ULONG_PTR count = tracker->pages.size();
++    DWORD granularity = 0;
++    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, base, bytes, tracker->pages.data(), &count, &granularity) != 0) {
++        tracker->how = "not available (no write watch on guest RAM)";
++        return tracker;
++    }
++    tracker->works = true;
++    tracker->how = "Windows write watch";
++#elif defined(__linux__) && !defined(__ANDROID__)
++    const auto fail = [&](const char *step) {
++        tracker->how = std::string("not available (") + step + ": " + std::strerror(errno) + ")";
++        if (tracker->uffd >= 0) close(tracker->uffd);
++        if (tracker->pagemap >= 0) close(tracker->pagemap);
++        tracker->uffd = tracker->pagemap = -1;
++        return std::move(tracker);
++    };
++    tracker->uffd = static_cast<int>(syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | kUserModeOnly));
++    if (tracker->uffd < 0) tracker->uffd = static_cast<int>(syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK));
++    if (tracker->uffd < 0) return fail("userfaultfd");
++    uffdio_api api{};
++    api.api = UFFD_API;
++    api.features = kFeatureWpAsync | kFeatureWpUnpopulated;
++    if (ioctl(tracker->uffd, UFFDIO_API, &api) != 0) return fail("asynchronous write protection");
++    uffdio_register reg{};
++    reg.range.start = reinterpret_cast<std::uint64_t>(base);
++    reg.range.len = bytes;
++    reg.mode = UFFDIO_REGISTER_MODE_WP;
++    if (ioctl(tracker->uffd, UFFDIO_REGISTER, &reg) != 0) return fail("registering guest RAM");
++    uffdio_writeprotect protect{};
++    protect.range.start = reinterpret_cast<std::uint64_t>(base);
++    protect.range.len = bytes;
++    protect.mode = UFFDIO_WRITEPROTECT_MODE_WP;
++    if (ioctl(tracker->uffd, UFFDIO_WRITEPROTECT, &protect) != 0) return fail("protecting guest RAM");
++    tracker->pagemap = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
++    if (tracker->pagemap < 0) return fail("opening pagemap");
++    tracker->regions.resize(1024u);
++    PageScan scan{};
++    scan.size = sizeof scan;
++    scan.flags = kScanWpMatching | kScanCheckWpAsync;
++    scan.start = reinterpret_cast<std::uint64_t>(base);
++    scan.end = scan.start + bytes;
++    scan.vec = reinterpret_cast<std::uint64_t>(tracker->regions.data());
++    scan.vec_len = tracker->regions.size();
++    scan.category_mask = kPageIsWritten;
++    scan.return_mask = kPageIsWritten;
++    if (ioctl(tracker->pagemap, kPagemapScan, &scan) < 0) return fail("the page scan");
++    tracker->works = true;
++    tracker->how = "Linux page scan";
++#else
++    (void)base;
++    (void)bytes;
++    tracker->how = "not available on this system";
++#endif
++    return tracker;
++}
++} // namespace
++
++bool GuestMemory::take_written_blocks(std::vector<std::uint8_t> &written) {
++    const std::size_t blocks = (bytes_.size() + kWrittenBlockBytes - 1u) / kWrittenBlockBytes;
++    written.assign(blocks, 0u);
++    const auto all = [&] {
++        std::fill(written.begin(), written.end(), std::uint8_t{1});
++        return false;
++    };
++    if (!tracker_ || !tracker_->works) return all();
++    std::uint8_t *const base = bytes_.data();
++#if defined(_WIN32)
++    ULONG_PTR count = tracker_->pages.size();
++    DWORD granularity = 0;
++    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, base, bytes_.size(), tracker_->pages.data(), &count, &granularity) != 0) {
++        tracker_->works = false;
++        tracker_->how = "stopped (GetWriteWatch failed)";
++        return all();
++    }
++    for (ULONG_PTR i = 0; i < count; ++i) {
++        const std::size_t offset = static_cast<std::size_t>(static_cast<std::uint8_t *>(tracker_->pages[i]) - base);
++        if (offset < bytes_.size()) written[offset / kWrittenBlockBytes] = 1u;
++    }
++    return true;
++#elif defined(__linux__) && !defined(__ANDROID__)
++    PageScan scan{};
++    scan.size = sizeof scan;
++    scan.flags = kScanWpMatching | kScanCheckWpAsync;
++    scan.start = reinterpret_cast<std::uint64_t>(base);
++    scan.end = scan.start + bytes_.size();
++    scan.vec = reinterpret_cast<std::uint64_t>(tracker_->regions.data());
++    scan.vec_len = tracker_->regions.size();
++    scan.category_mask = kPageIsWritten;
++    scan.return_mask = kPageIsWritten;
++    for (;;) {
++        const long found = ioctl(tracker_->pagemap, kPagemapScan, &scan);
++        if (found < 0) {
++            tracker_->works = false;
++            tracker_->how = std::string("stopped (the page scan: ") + std::strerror(errno) + ")";
++            return all();
++        }
++        for (long i = 0; i < found; ++i) {
++            const PageRegion &r = tracker_->regions[static_cast<std::size_t>(i)];
++            const std::uint64_t first = r.start - reinterpret_cast<std::uint64_t>(base);
++            const std::uint64_t last = r.end - 1u - reinterpret_cast<std::uint64_t>(base);
++            for (std::uint64_t b = first / kWrittenBlockBytes; b <= last / kWrittenBlockBytes && b < blocks; ++b)
++                written[static_cast<std::size_t>(b)] = 1u;
++        }
++        // A full list of regions may have stopped the walk early.
++        if (scan.walk_end >= scan.end || scan.walk_end <= scan.start) break;
++        scan.start = scan.walk_end;
++    }
++    return true;
++#else
++    (void)base;
++    return all();
++#endif
++}
++
++const std::string &GuestMemory::write_tracking() const noexcept {
++    static const std::string none = "not started";
++    return tracker_ ? tracker_->how : none;
+ }
+ 
+ std::uint32_t GuestMemory::size() const noexcept { return static_cast<std::uint32_t>(bytes_.size()); }
+@@ -151,10 +388,10 @@ GuestMemory::ResolvedAddress GuestMemory::resolve(std::uint32_t address, std::si
+     return {Region::Ram, static_cast<std::size_t>(c - kPhysicalBase)};
+ }
+ 
+-const std::vector<std::uint8_t> &GuestMemory::region_bytes(Region region) const noexcept {
++const GuestBytes &GuestMemory::region_bytes(Region region) const noexcept {
+     return region == Region::Vram ? vram_ : bytes_;
+ }
+-std::vector<std::uint8_t> &GuestMemory::region_bytes(Region region) noexcept {
++GuestBytes &GuestMemory::region_bytes(Region region) noexcept {
+     return region == Region::Vram ? vram_ : bytes_;
+ }
+ 
+@@ -215,7 +452,7 @@ std::uint16_t GuestMemory::aot_load16_slow(std::uint32_t address) const {
+ 
+ std::uint32_t GuestMemory::aot_load32_slow(std::uint32_t address) const {
+     const std::uint32_t c = canonical(address);
+-    const std::vector<std::uint8_t> *data = nullptr;
++    const GuestBytes *data = nullptr;
+     std::size_t offset = 0u;
+     if (is_vram_window(c)) {
+         trace_vram_read(c);
+@@ -258,7 +495,7 @@ void GuestMemory::aot_store8_slow(std::uint32_t address, std::uint8_t value) {
+ void GuestMemory::aot_store16_slow(std::uint32_t address, std::uint16_t value) {
+     if (write_watch_enabled_) { store16(address, value); return; }
+     const std::uint32_t c = canonical(address);
+-    std::vector<std::uint8_t> *data = nullptr;
++    GuestBytes *data = nullptr;
+     std::size_t offset = 0u;
+     if (is_vram_window(c)) { data = &vram_; offset = vram_offset(c); }
+     else if (c >= kPhysicalBase) { data = &bytes_; offset = static_cast<std::size_t>(c - kPhysicalBase); }
+@@ -272,7 +509,7 @@ void GuestMemory::aot_store16_slow(std::uint32_t address, std::uint16_t value) {
+ void GuestMemory::aot_store32_slow(std::uint32_t address, std::uint32_t value) {
+     if (write_watch_enabled_) { store32(address, value); return; }
+     const std::uint32_t c = canonical(address);
+-    std::vector<std::uint8_t> *data = nullptr;
++    GuestBytes *data = nullptr;
+     std::size_t offset = 0u;
+     if (is_vram_window(c)) { data = &vram_; offset = vram_offset(c); }
+     else if (c >= kPhysicalBase) { data = &bytes_; offset = static_cast<std::size_t>(c - kPhysicalBase); }
+@@ -499,8 +736,8 @@ std::string GuestMemory::read_c_string(std::uint32_t address, std::size_t max_le
+     }
+     throw Error("Unterminated guest string at " + hex32(address));
+ }
+-const std::vector<std::uint8_t> &GuestMemory::bytes() const noexcept { return bytes_; }
+-const std::vector<std::uint8_t> &GuestMemory::vram_bytes() const noexcept { return vram_; }
++const GuestBytes &GuestMemory::bytes() const noexcept { return bytes_; }
++const GuestBytes &GuestMemory::vram_bytes() const noexcept { return vram_; }
+ 
+ void GuestMemory::restore_bytes(const std::vector<std::uint8_t> &ram, const std::vector<std::uint8_t> &vram) {
+     if (ram.size() != bytes_.size() || vram.size() != vram_.size())
+-- 
+2.53.0.windows.1
+

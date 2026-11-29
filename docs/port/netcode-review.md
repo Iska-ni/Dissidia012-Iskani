@@ -40,15 +40,20 @@ direct battles, 13; the frames' balance with rollback, 18).
   saved nothing at all once the battle was steady, and about 7% of frames in a second battle whose round trip had
   peaks near 170 ms (29 November). The same work found rewinds made for nothing
   after a stale guess, and fixed them (at 200 ms about one rewind in six).
-- **Logs and resting sticks (4.1 and 4.3, built 29 November, not committed):** the link's reports now say how many
+- **Logs and resting sticks (4.1 and 4.3, built and committed 29 November):** the link's reports now say how many
   guesses were wrong and in what, how long redoing frames took, and how many frames came late. A stick nudged within
   its dead zone (which moves nothing in the battle) now goes out exactly at rest: at 120 ms in a scripted fight its
   wrong guesses went from about 250 a copy to none, and rewinds fell by two-thirds. On the Steam Deck over the home
   network the battle stayed in step and the new lines read the same on Linux; at 4 ms there was almost nothing to
   guess once the battle was under way.
+- **Copy only what changed (4.4, built and committed 29 November):** a save keeps RAM in pieces shared with the
+  last save and copies only the pieces the system says were written (Windows write watch, Linux page scan; a full
+  copy anywhere else); the music's stored bytes and finished display lists no longer grow with every save. On the
+  Steam Deck a save went from 5.9 to about 1.5 ms and a restore from 5.1 to 1.7 ms; the battle's one whole copy is
+  made on its first frame, in the opening. Redoing a frame still costs about 12 ms there (the game's own frame).
 - **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs;
   built, 4.1), save only the frames that run on a guess (built, 4.2), stop small stick movements from counting as
-  wrong guesses (the dead-zone part built, 4.3), then copy only the memory that changed (dirty-page saves). After that, choose input delay against rollback by distance and by
+  wrong guesses (the dead-zone part built, 4.3), then copy only the memory that changed (built, 4.4). After that, choose input delay against rollback by distance and by
   device, add IPv6, and add relays nearer the players. Swapping to Valve's library is not recommended (section 5).
 
 ## 1. Co-op netcode and fighting-game netcode
@@ -237,7 +242,7 @@ pitch, as PCSX2 and Dolphin do, which sounds better but is more work (no library
 their own 1 ms hold, so a battle slowed this way may still make its watchers wait); the Deck as the slower copy;
 two machines over the internet.
 
-### 4.1 Log what is missing (built 29 November, tested on one PC and on the Steam Deck, not committed; the server line not built)
+### 4.1 Log what is missing (built 29 November, tested on one PC and on the Steam Deck, committed; the server line not built)
 
 The plan: add to the link's reports the frames that ran on a guess, wrong guesses split by what differed, time spent
 redoing frames, and frames that came late. Optionally, one line of numbers at the end of each battle sent to the
@@ -380,7 +385,7 @@ peaks of 169-181 ms in every 30 s.
   battle's group, failed to rejoin the lobby, showed the game's own "An error has occurred. (0x80410B0E)" and left
   ad hoc play (V, the Deck's log), with no white screen. The owner: "no white screen. the fixes all work".
 
-### 4.3 Fewer wrong guesses (the dead-zone part built 29 November, tested on one PC and on the Steam Deck, not committed)
+### 4.3 Fewer wrong guesses (the dead-zone part built 29 November, tested on one PC and on the Steam Deck, committed)
 
 The guess is "the same input as last frame", and inputs are compared byte for byte, including both sticks at full
 resolution and the mouse (`same_input`, `d012_net.cpp`, V). [Online, what comes next](online-next.md) 5.5 and
@@ -512,13 +517,168 @@ start was clean (both copies 30.1 s for the first 900 frames, no waits). What th
 - The 20-line limit filled with ordinary 40-45 ms frames (on the PC, its own pace) and hid the moments that
   mattered most; a larger limit, or lines only for frames that lost a refresh to the link, would keep them.
 
-### 4.4 Copy only the memory that changed (medium, PortableKit)
+### 4.4 Copy only the memory that changed (built 29 November, tested on one PC and on the Steam Deck, committed; PortableKit patches 0135-0137)
 
 In a recorded battle a frame changes a median of 29 of 512 pages of 64 KiB (V, [online, what comes next](online-next.md) 5.3),
 so about 2 MiB, against 43 MiB copied today. Restores shrink in the same way. This was plan piece 8 and was never
 built. Windows has write watches (`VirtualAlloc` with `MEM_WRITE_WATCH`, then `GetWriteWatch`), which means
 allocating guest RAM that way. Linux has soft-dirty page bits. Android kernels may lack them; there, keep full copies
 or protect pages and catch the first write. This is the fix for long connections and slower devices.
+
+**Measured first (V, 29 November, started on the owner's "Commit and merge. Then start 4.4").** PortableKit's
+`snapshot` now times each part of a save and a restore, and with `D012_SNAPSHOT_PROFILE=1` compares each save's RAM
+with the save before it, block by block (PortableKit branch `snapshot-dirty`, then not committed; the battle's 900-frame
+report prints it). Two copies on this PC at 120 ms (nearly every frame saved), 4,500 frames, in step:
+
+| Part | A save | A restore |
+| --- | --- | --- |
+| Guest RAM kept (658 blocks of 64 KiB, 41 MiB) | 3.4-3.5 ms | 2.7-3.2 ms |
+| VRAM (2 MiB) | 0.2 ms | 0.1-0.2 ms |
+| The kernel's objects | under 0.05 ms | under 0.05 ms |
+| The modules' own state | 0.4 ms, growing to 1.7 ms by frame 4,500 | 0.1, growing to 0.4 ms |
+
+- Between one save and the next, 30-35 of the 658 blocks changed (5%), never more than 42: copying only those would
+  take the RAM part from about 3.4 ms to about 0.2 ms here, and a restore needs only the blocks changed since the
+  frame it goes back to.
+- The modules' part grows because of the ATRAC decoder (`hle_atrac.cpp`): for streamed music that loops it keeps
+  every byte the game has given it from the loop's start (`trim_stored`), so the bytes a save copies grow as the
+  track plays, to several MiB. Keeping those bytes in shared pieces that a save points to instead of copying would
+  stop the growth on every device, without anything platform-specific.
+
+**The plan.**
+1. The ATRAC bytes in shared, unchanging pieces (PortableKit, all devices).
+2. RAM kept as 658 shared blocks: a save points to the blocks of the save before for every block not written since,
+   and copies only the written ones; a restore copies back only the blocks written since the last save and those
+   that differ between that save and the one restored. States stay independent, so the rest of the port is unchanged.
+3. Which blocks were written comes from the system: on Windows a write watch on guest RAM (`MEM_WRITE_WATCH`, so
+   guest RAM is allocated with `VirtualAlloc`); on Linux the page scan of newer kernels (`PAGEMAP_SCAN` with a
+   userfaultfd write watch, kernel 6.7 on) or soft-dirty bits, whichever the Deck's kernel has; anywhere else, or when
+   neither works, every block counts as written (today's full copy). Writes the system sees include the kernel's own
+   (file reads into guest memory), so no write can be missed.
+
+**Built (29 November, on the owner's "Yes, in that order"; PortableKit patches 0135 ATRAC, 0136 display lists, 0137
+snapshots, committed on the owner's "Yes, commit 4.4 now").**
+- **ATRAC** (`host/audio/stored_bytes.hpp`, `hle_atrac.cpp`): the streamed bytes are kept in pieces, one per time the
+  game adds data, never changed once added; a save state shares them. What the decoder can read is exactly what one
+  contiguous buffer gave before (`test_stored_bytes`: 20,000 random adds, drops, clears and reads against the old
+  buffer, and earlier copies keeping their bytes; red-checked with a broken drop).
+- **Display lists** (`hle_media.cpp`): measuring found a second growth. Finished display lists were dropped only by
+  `sceGeDrawSync`, which Dissidia does not call in battle, so one or two a frame piled up and every save copied them
+  all. Only the newest 64 finished ones are kept now (the PSP has 64 lists and gives a finished one's id out again);
+  a dropped one still reads as finished.
+- **RAM in shared pieces** (`host/snapshot.cpp`): kept RAM is cut into pieces of up to 64 KiB where the system's
+  blocks begin. A save copies only the pieces written since the last save or restore (the base) and shares the rest
+  with the base; a restore copies back only the written pieces and those that differ between the base and the state
+  restored. A piece no state holds any more is used again. States stay independent.
+- **Which RAM was written** (`psprecomp::GuestMemory::take_written_blocks`): guest RAM and VRAM are whole pages of
+  their own. Windows: `VirtualAlloc` with `MEM_WRITE_WATCH`, read and reset by `GetWriteWatch`. Linux (not Android):
+  userfaultfd's asynchronous write protection on guest RAM (`UFFD_FEATURE_WP_ASYNC`, user-mode-only so it needs no
+  privilege), read and protected again by `PAGEMAP_SCAN` (kernel 6.7 on; the Deck runs 7.2.7 on SteamOS 3.9.5, V).
+  Anywhere else, or if a step fails, every block counts as written: today's full copy, with old pieces used again.
+  `PSPRECOMP_NO_WRITE_TRACKING=1` turns it off.
+- **A check on every save**: each save compares four of the pieces it shares with RAM, in turn (about 0.02 ms). A
+  mismatch would be a write the system did not report, which could part two copies of a battle: it is logged and the
+  rest of the run copies all of RAM. `D012_SNAPSHOT_VERIFY=1` compares every shared piece (for testing).
+- The battle's 900-frame report adds a line: each part's time, the pieces copied, how writes are known, and the
+  pieces checked.
+
+**In the game, this PC (V, 29 November).** Two copies at 120 ms (`D012_NET_SIM=60` on each), 4,500 frames, the same
+scripted fight; all in step to the end. Copy 1 / copy 2:
+
+| | Before 4.4 (p44b, ATRAC already fixed) | With 4.4 (p44d) |
+| --- | --- | --- |
+| A save | 4.41 / 4.40 ms | 0.75 / 0.72 ms |
+| A restore | 3.59 / 3.49 ms | 1.34 / 1.27 ms |
+| Redoing frames, in all / the longest | 836 / 947 ms; 61 / 48 ms | 478 / 447 ms; 9.8 / 9.3 ms |
+| Frames begun over 40 ms late; the longest gap | 188 / 171; 212 / 284 ms | 106 / 114; 86 / 86 ms |
+| Each 900 frames took | 30.0-30.5 s | 30.0-30.05 s |
+
+- With every shared piece checked (`D012_SNAPSHOT_VERIFY=1`, p44c), about 546,000 a copy each 900 frames: none had
+  changed unreported. A save copied 53-57 of the 658 pieces on average (Windows reports a page written even when the
+  value written was the same), at most 64 after the first.
+- The modules' part of a save went from 0.4-1.7 ms (growing) to about 0.01 ms (flat): ATRAC 742 ms each 900 frames to
+  5, media 455 to 11.
+- Before the ATRAC fix (p44a), a save was 4.0-5.8 ms and growing.
+- With the spot checks as players will run them (p44e): about 3,600 shared pieces checked a copy each 900 frames,
+  none wrong; a save 0.70 / 0.71 ms, a restore 1.23 / 1.22 ms; in step.
+- `test_written_blocks` (the port's tests now link PortableKit's runtime): a 32 MiB guest, writes through the HLE's
+  paths, a raw pointer and a pipe read by the system straight into guest RAM must name exactly those blocks. Windows
+  (write watch): passes. WSL's Linux 5.15 has no asynchronous write protection, so there it takes the full copy, as
+  designed, and passes that way. On the Deck (Linux 7.2.7, run from `/tmp`), the page scan names exactly those
+  blocks; the four tests that read the repository's own files fail there, as the repository is not on the Deck.
+- Not tried: Android (full copy expected), a battle against an older build (the online hash differs, so they would
+  not be matched).
+
+**On the Steam Deck (V, 29 November, round 7, on the owner's "The deck is online, you can send 4.4 to the
+testinstall folder").** The Deck's test install (Linux build aa6d4e16, the old program files in
+`Dissidia012-testinstall-before-p44`) against this PC's copy (74fcde7f) through the server on this PC, as in rounds
+5 and 6: the owner as Jecht on the Deck, the PC's scripted Lightning, Orphan's Cradle, 4,418 frames, in step to the
+end. The Deck's figures:
+
+| | Round 6 (before 4.4) | Round 7 (with 4.4) |
+| --- | --- | --- |
+| Round trip | spikes to 175 ms | 4 ms on average, at most 20 |
+| Went back; frames run again | 16 times; 39 | 2 times; 5 |
+| A save | 5.9 ms | 2.1 ms on average; 1.4 ms after the first, which took 27.3 ms |
+| A restore | 5.1 ms | 1.8 ms |
+| Redoing frames: each frame; the longest | 12.0 ms; 74.8 ms | 12.4 ms; 49.4 ms (4 frames) |
+| Frames begun over 40 ms late; the longest gap | 55; 117 ms | 6; 87 ms |
+
+- Writes were known by the Linux page scan; the spot checks compared 212 shared pieces, none changed unreported.
+- The wifi was calm this time, so the go-backs were few; the fewer late frames are mostly that, not 4.4.
+- What 4.4 changed shows in a save and a restore. Redoing a frame still costs about 12 ms on the Deck: the game's own
+  frame, which 4.4 does not touch. A redo of 4 frames is still about 50 ms.
+- The Deck's longest frames came at 39 s: the PC's copy paused 197 ms (its own game, drawing or screen;
+  no save or go-back on the PC, and a frame's hold for the balance is at most 3/4 of a frame), so the Deck ran frames
+  on a guess. Its first save of the battle copied all 658 pieces (27.3 ms, a 60 ms frame), and then 2 guesses were
+  wrong: a 4-frame redo, an 87 ms frame.
+- **The first save copies everything.** With 4.2, a battle with good inputs saves nothing until a frame first runs
+  on a guess, here 39 s in; that save has no base and copies all of RAM (27 ms on the Deck, 14 ms on this PC). The
+  saves after it copied 64-81 pieces, even after 50 s or more without a save, so one full save as the battle links
+  (during its opening, where a hitch is not felt) would make that first save small too. Built next.
+
+**The first save (built 29 November, on the owner's "Yes, build the first-save fix"; tested on one PC and on the Steam
+Deck).** The battle's
+first frame is always saved, even with the other's input in (`RollbackRing::any_saved`, `before_dispatch`). A ring
+slot keeps its state after a skip, so from then on every save has one to share memory with. That save's copy gets a
+line of its own (`frame N saved first, X of 658 RAM pieces copied (Y ms)`) and is kept out of the 900-frame figures, so
+their "the most" shows the largest ordinary save. `test_rollback_ring` checks that a new or resized ring asks for a
+save and that skips never ask again (red-checked). Two copies on this PC with 20 ms between them (p45a,
+`D012_NET_SIM=10` each), 4,500 frames, in step:
+- The first frame the rollback code sees, frame 1, was saved first: all 658 pieces, 18.6 / 19.5 ms, in the battle's
+  opening.
+- No later save copied more than 58 pieces, the first on a guess included (frames ran on a guess 15-17 times each
+  900 frames): 0.4-1.1 ms of RAM a save.
+- The spot checks found nothing changed unreported.
+- Windows D012Native e75af342 and Linux a2028fdb share online hash c01bdb7e.
+
+**On the Steam Deck (V, 29 November, round 8, on the owner's "Yes, install on the deck's test install").** The Deck's
+test install (a2028fdb; the Jecht Square build it replaced is in `Dissidia012-testinstall-before-p45`) against this
+PC's copy (e75af342), set up as in round 7: the owner as Jecht, the PC's scripted Lightning, Orphan's Cradle, battle
+1018542, 5,319 frames, in step to the end. The Deck's figures:
+
+| | Round 7 (4.4) | Round 8 (4.4 + the first save) |
+| --- | --- | --- |
+| The whole copy | at 39 s, on the first guess: 27.3 ms, a 60 ms frame | at frame 1 (0.07 s in): 35.9 ms, a 68 ms frame in the opening |
+| The first save on a guess | that whole copy | 29.69 s in: 3.4 ms |
+| A save after the whole copy | 1.4 ms | 1.5 ms (82 saves; RAM 0.7-2.3 ms, the most 78 pieces) |
+| A restore | 1.8 ms | 1.7 ms |
+| Went back; frames run again | 2 times; 5 | 11 times; 24 |
+| Redoing frames: each frame; the longest | 12.4 ms; 49.4 ms (4 frames) | 11.3 ms; 97.4 ms (8 frames) |
+| Frames begun over 40 ms late; the longest gap | 6; 87 ms | 20; 130 ms |
+
+- What the fix is for worked: the battle's one whole copy came in its opening, and the first save on a guess, half a
+  minute in, copied 3.4 ms' worth, not all of RAM.
+- The page scan knew the writes; the spot checks compared 328 shared pieces, none changed unreported.
+- More went back this time because more guesses were wrong (11 of 65 frames on a guess, mostly buttons), not
+  because of the fix. The round trip was 4 ms on average, at most 38.
+- The longest frame (130 ms at 102.4 s) had the same cause as round 7's: the PC's copy paused 313 ms (its own
+  frame; that second it ran at 72% speed with drawing at 18.8 ms a frame against 6.5 the second before, nothing
+  from the link, a save or a go-back), so the Deck ran 8 frames on a guess and redid them. The PC copy runs in a
+  background window; its own pauses (60-313 ms, at least 12 in the battle) are not explained yet.
+- The rollback report's "a save" counted the first save in its average (1.89 ms with it, 1.48 without). Since this
+  round it reads "a save after the first" and leaves it out, as the 900-frame lines do (`Rollback::whole`); the
+  build that ran round 8 still has the old line.
 
 ### 4.5 Input delay against rollback, by distance and device (small to medium)
 

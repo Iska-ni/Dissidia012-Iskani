@@ -7,6 +7,12 @@
 // keeps its memory for the next save but is marked as holding nothing, so an
 // older frame's state there is never taken for it.
 //
+// The battle's first frame is saved all the same (4.4): a save copies only
+// the RAM written since the last save or restore and shares the rest with it,
+// so with no save before it the first frame to run on a guess, which with
+// good inputs can come a minute in, would copy all of RAM (27 ms on the Steam
+// Deck, a hitch). In the battle's opening that copy is not felt.
+//
 // If a frame with no save is ever asked for (which the rule above says cannot
 // happen), the latest frame before it that was saved serves instead: running
 // on from any earlier frame's save, with the inputs every frame since had,
@@ -34,15 +40,23 @@ public:
 
     // Room for `frames` frames; emptied when the size changes.
     void resize(std::size_t frames) {
-        if (slots_.size() != frames) slots_.assign(frames, Slot{});
+        if (slots_.size() == frames) return;
+        slots_.assign(frames, Slot{});
+        any_saved_ = false;
     }
     [[nodiscard]] std::size_t size() const { return slots_.size(); }
+
+    // Whether any frame has been saved since the ring was emptied. A slot
+    // keeps its state after a skip, so from the first save on the ring always
+    // holds one (the battle's first frame is saved for that: 4.4).
+    [[nodiscard]] bool any_saved() const { return any_saved_; }
 
     // The state to save `frame` into (reusing what the slot held before).
     State &save(std::uint32_t frame) {
         Slot &slot = slots_[frame % slots_.size()];
         slot.frame = frame;
         slot.saved = true;
+        any_saved_ = true;
         return slot.state;
     }
 
@@ -73,6 +87,7 @@ private:
         State state{};
     };
     std::vector<Slot> slots_;
+    bool any_saved_ = false;
 };
 
 }  // namespace d012::comm_battle
