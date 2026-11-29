@@ -349,6 +349,14 @@ struct Link {
     std::map<std::uint64_t, Local> history;
     std::map<std::uint64_t, Local> guessed;
     std::optional<std::uint64_t> wrong_from;
+    unsigned wrong_from_parts = 0u;  // what the guesses since wrong_from got wrong
+    // Since the last report: live frames that ran on a guess, and guesses the
+    // real input showed wrong, by what differed (WrongPart's bits in order).
+    std::uint64_t guesses = 0;
+    struct Wrong {
+        std::uint64_t frames = 0;
+        std::uint64_t parts[4] = {};
+    } wrong;
     // The frames' balance (d012_frame_balance.hpp): the copy that is ahead
     // holds its frames back a little until both have the same slack, so that
     // neither waits until a delay spike eats all of it and, with rollback,
@@ -973,7 +981,14 @@ void take_input(Link &l, const std::uint8_t *data, std::size_t size, Clock::time
         l.theirs[frame] = m;
         l.arrived.emplace(frame, at);
         if (const auto guess = l.guessed.find(frame); guess != l.guessed.end()) {
-            if (!same_input(guess->second, m)) l.wrong_from = std::min(l.wrong_from.value_or(frame), frame);
+            if (const unsigned parts = wrong_parts(guess->second, m); parts != 0u) {
+                l.wrong_from = std::min(l.wrong_from.value_or(frame), frame);
+                l.wrong_from_parts |= parts;
+                // What the guess got wrong, for the report (4.1).
+                ++l.wrong.frames;
+                for (unsigned i = 0; i < 4u; ++i)
+                    if ((parts & (1u << i)) != 0u) ++l.wrong.parts[i];
+            }
             l.guessed.erase(guess);
         }
     }
@@ -984,12 +999,7 @@ void take_input(Link &l, const std::uint8_t *data, std::size_t size, Clock::time
     }
 }
 
-bool same_input(const Local &a, const Local &b) {
-    return a.dialog == b.dialog && a.save == b.save && a.pad.connected == b.pad.connected &&
-           a.pad.buttons == b.pad.buttons && a.pad.extra == b.pad.extra && a.pad.lx == b.pad.lx &&
-           a.pad.ly == b.pad.ly && a.pad.rx == b.pad.rx && a.pad.ry == b.pad.ry && a.pad.mouse_yaw == b.pad.mouse_yaw &&
-           a.pad.mouse_pitch == b.pad.mouse_pitch;
-}
+bool same_input(const Local &a, const Local &b) { return wrong_parts(a, b) == 0u; }
 
 bool same_address(const sockaddr_in &a, const sockaddr_in &b) {
     return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port;
@@ -1499,7 +1509,15 @@ void report_frames(Link &l, std::uint64_t frame) {
     if (l.trips != 0u)
         std::cout << "; round trip " << l.trip_total / l.trips << " ms on average, " << l.trip_least << " to "
                   << l.trip_most;
+    // Rollback's guesses (4.1): how many the real input showed wrong, and in
+    // what. One guess can be wrong in more than one part.
+    if (l.guesses != 0u || l.wrong.frames != 0u)
+        std::cout << "; guessed " << l.guesses << " frames, " << l.wrong.frames << " wrong (buttons "
+                  << l.wrong.parts[0] << ", left stick " << l.wrong.parts[1] << ", right stick " << l.wrong.parts[2]
+                  << ", mouse " << l.wrong.parts[3] << ")";
     std::cout << std::endl;
+    l.guesses = 0u;
+    l.wrong = {};
     l.trips = 0u;
     l.trip_total = 0u;
     l.trip_least = kNoTime;
@@ -1593,7 +1611,10 @@ std::pair<Local, Local> trade_ahead(Link &l, std::uint64_t frame, const Local &l
     // frames' input again, on the real input where it has come. Going back for
     // it would redo frames for nothing (and to a frame with no save,
     // d012_rollback_ring.hpp).
-    if (rerun && l.wrong_from && *l.wrong_from >= frame) l.wrong_from.reset();
+    if (rerun && l.wrong_from && *l.wrong_from >= frame) {
+        l.wrong_from.reset();
+        l.wrong_from_parts = 0u;
+    }
     const Clock::time_point needed = Clock::now();
     if (!rerun && frame >= l.delay && !l.lost && frame >= l.their_count + window) {
         const auto began = Clock::now();
@@ -1643,6 +1664,7 @@ std::pair<Local, Local> trade_ahead(Link &l, std::uint64_t frame, const Local &l
                 them = std::prev(latest)->second;
             guessed = true;
             l.guessed[frame] = them;
+            if (!rerun) ++l.guesses;
         }
     }
     // What can no longer be run again.
@@ -2122,11 +2144,13 @@ Pads exchange_ahead(std::uint64_t frame, const input::Pad &mine, bool rerun, boo
     return pads;
 }
 
-std::optional<std::uint64_t> take_wrong_guess() {
+std::optional<WrongGuess> take_wrong_guess() {
     Link &l = battle_link();
     receive(l, std::chrono::milliseconds(0));
-    const std::optional<std::uint64_t> wrong = l.wrong_from;
+    if (!l.wrong_from) return std::nullopt;
+    const WrongGuess wrong{*l.wrong_from, l.wrong_from_parts};
     l.wrong_from.reset();
+    l.wrong_from_parts = 0u;
     return wrong;
 }
 

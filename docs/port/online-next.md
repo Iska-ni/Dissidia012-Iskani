@@ -212,7 +212,7 @@ and quantised.
 | 4 | The port's statics and the audit of others | port | 100-200 |
 | 5 | The rollback driver in `comm_battle`: snapshot ring at the handler, re-run to the present, check value on confirmed frames only, wait beyond the window | port | 400-600 |
 | 6 | The link: a non-blocking exchange (`trade` blocks today, `d012_net.cpp:861-932`), confirmed and predicted frames, time sync, delay and window agreed in WELCOME, link version 6 | port | 300-500 |
-| 7 | Stick quantising for prediction | port | 100-200 |
+| 7 | Stick quantising for prediction (a stick within its dead zone sent at rest: built 29 November, [netcode review](netcode-review.md) 4.3) | port | 100-200 |
 | 8 | Dirty-page snapshots (VirtualAlloc write watch on Windows, soft-dirty or mprotect on Linux) and a Deck measurement | PortableKit + port | 300-500 |
 | 9 | A Network page row, notices, docs | port | small |
 
@@ -330,8 +330,9 @@ mispredicted one already played); a rollback longer than the window (the copy wa
 Battle with rollback (a watched fight streams the certain frames, Communication Mode 19); Windows against Linux
 with rollback.
 
-**Next.** Fewer wrong guesses (a stick held within a small step counts as the same); the Network page row for the
-setting; dirty-page saves; the Deck's numbers before it is on by default.
+**Next.** Fewer wrong guesses (a stick held within a small step counts as the same; within its dead zone, built 29
+November, [netcode review](netcode-review.md) 4.3); the Network page row for the setting; dirty-page saves; the
+Deck's numbers before it is on by default.
 
 ## 6. Suggested order for the next update
 
