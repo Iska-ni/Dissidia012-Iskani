@@ -58,7 +58,7 @@ direct battles, 13; the frames' balance with rollback, 18).
   less late, and the worst gap went from 123 ms to 74. The Network page has a Rollback row.
 - **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs;
   built, 4.1), save only the frames that run on a guess (built, 4.2), stop small stick movements from counting as
-  wrong guesses (the dead-zone part built, 4.3), then copy only the memory that changed (built, 4.4), and choose input delay against rollback by distance and by
+  wrong guesses (built, 4.3), then copy only the memory that changed (built, 4.4), and choose input delay against rollback by distance and by
   device (built, 4.5). After that, add IPv6 and relays nearer the players. Swapping to Valve's library is not recommended (section 5).
 
 ## 1. Co-op netcode and fighting-game netcode
@@ -394,7 +394,7 @@ peaks of 169-181 ms in every 30 s.
   battle's group, failed to rejoin the lobby, showed the game's own "An error has occurred. (0x80410B0E)" and left
   ad hoc play (V, the Deck's log), with no white screen. The owner: "no white screen. the fixes all work".
 
-### 4.3 Fewer wrong guesses (the dead-zone part built 29 November, tested on one PC and on the Steam Deck, committed)
+### 4.3 Fewer wrong guesses (built 29-30 November, tested on one PC and on the Steam Deck, committed)
 
 The guess is "the same input as last frame", and inputs are compared byte for byte, including both sticks at full
 resolution and the mouse (`same_input`, `d012_net.cpp`, V). [Online, what comes next](online-next.md) 5.5 and
@@ -404,7 +404,8 @@ was never built. Two options:
 - Send a stick inside its dead zone as exactly centre, on both copies. The battle cannot tell the difference, so it
   costs nothing in feel. The port's analog walking and camera dead zones decide where "inside" is. **Built.**
 - Round the sticks to fewer steps, if 4.1 shows moving sticks are most of the wrong guesses. This changes feel
-  slightly, so try it carefully. Not built.
+  slightly, so try it carefully. **Built** (below): the left stick's direction, which changes nothing the battle
+  reads but the walk's angle, by at most 2.8 degrees.
 
 **What was found first.** A stick left alone was never a wrong guess: PortableKit already sends a stick inside its
 own dead zone (the menu's Dead zone, `input.dead_zone`, 0.15 by default) as exactly 0x80 (V, `host/input/stick.cpp`,
@@ -525,6 +526,69 @@ start was clean (both copies 30.1 s for the first 900 frames, no waits). What th
   every press.
 - The 20-line limit filled with ordinary 40-45 ms frames (on the PC, its own pace) and hid the moments that
   mattered most; a larger limit, or lines only for frames that lost a refresh to the link, would keep them.
+
+**Round the sticks: the second half (built 30 November, on the owner's "Round the sticks (4.3)"; committed on "Commit as it is").**
+Round 9 settled the "if": with the owner's thumb on the Deck's left stick (Analog movement in battle on), the PC's
+guesses of the Deck's input were wrong 185-441 times every 900 frames, 80% of them the left stick (154-416) and the
+rest buttons (38-88). A thumb moves the stick's bytes nearly every frame, even when the fighter's walk does not
+change.
+
+What the battle takes from the left stick (V, [analog movement](analog-movement.md) 1 and 3): the game's eight
+direction bits (each axis past 100 of 127.5; the game's float vector exists but no battle code reads it); with the
+player's analog walk, whether the stick is past the walk's dead zone, and its direction. The walk has one speed: how
+far the stick is pushed past the dead zone changes nothing. So nothing the battle reads needs the stick's exact bytes.
+
+**The change** (`port/host/d012_stick_round.hpp`, after `stick_rest` in `sample_mine`): a moving left stick goes out
+as a fixed point for what the battle reads from it. For a player with analog walk, its direction rounded to one of 64
+(within 2.8 degrees), at the furthest push on that direction the battle reads as the same bits and a walk. Just off a
+diagonal, a stick can have one axis's bit and not the other's, which the diagonal itself cannot carry; there the next
+nearest direction (0.2% of walking stick positions, at most 5.2 degrees off). For a player who walks in eight directions, one of
+nine points, by the bits alone. Each copy runs the bytes sent, so this cannot part two battles; it only changes which
+bytes go. The leading copy's choice counts for both (ABOUT's last byte; link version 11): 64 by default, or
+`D012_NET_STICK_STEPS` (0 sends the stick as it is). Both copies log it as the battle links.
+
+- `test_stick_round`: all 65,536 stick positions at 32, 64 and 128 directions keep the game's bits and walking or
+  not; every walking one has a fixed point; the walk's direction is within a step (at 64, 99.8% within half a step, the worst 5.2 degrees);
+  a rounded stick sent again is unchanged; an eight-way walker sends nine points.
+- A model of a thumb holding a direction (V, a program on the header; each axis wobbling a byte or two a frame,
+  the push drifting): the sent bytes changed on 86-98% of frames as they were, 10-21% rounded to 64 directions;
+  a stick turning a full circle in 3 seconds, 100% and 76%.
+
+**Two copies on this PC (V, 30 November).** A 200 ms round trip (`D012_NET_SIM=100` on each), 4,500 frames of the
+scripted fight with held left-stick directions wobbling about a byte every 6 frames, and a quarter turn; both in step
+to the end. p47a as built (64 directions), p47b with `D012_NET_STICK_STEPS=0` on the leading copy. Copy 1 / copy 2:
+
+| | p47b: sent as it is | p47a: 64 directions |
+| --- | --- | --- |
+| Left-stick wrong guesses, each 900 frames | 69-105 | 26-40 |
+| Button wrong guesses, each 900 frames | 23-34 | 17-29 |
+| Went back | 327 / 324 times | 202 / 199 times |
+| Frames run again | 901 / 892 | 553 / 505 |
+
+- The stick's wrong guesses fell by about 60%, the go backs and frames run again by about 40%. What remains of the
+  stick is the script's real moves: starting, stopping and turning.
+- Windows D012Native 28e8a8f2 and Linux 1b84e492 share online hash 8ff5e8fc; the port's tests pass on both (WSL).
+
+**On the Steam Deck (V, 30 November, round 10, on the owner's "Deck round first").** The Deck's test install
+(1b84e492; 4.5's 6627beee in `Dissidia012-testinstall-before-p47`) against this PC's copy (28e8a8f2) at a 200 ms
+round trip (`D012_NET_SIM=196`), the PC's copy leading, as in round 9: 2 frames of delay both times. The owner as
+Jecht with analog movement on; both battles in step to the end. Battle A (10436442): 64 directions, which the Deck
+logged. Battle B (6666183): `D012_NET_STICK_STEPS=0` on the PC's copy, so the Deck sent its stick as it was. What
+matters here is the PC's guesses of the owner's input, over the first 4,500 frames:
+
+| | Battle B: as it is | Battle A: 64 directions |
+| --- | --- | --- |
+| Left-stick wrong guesses, each 900 frames | 477, 363, 149, 350, 170 (1,509 in all) | 496, 206, 236, 184, 128 (1,250) |
+| Button wrong guesses, in all | 302 | 319 |
+| The PC went back | 1,204 times, 1,979 frames run again | 926 times, 1,650 frames |
+
+- With a real thumb the stick's wrong guesses fell by about a sixth and the go backs by about a quarter, against
+  60% and 40% for the script's held directions. Between one 900-frame stretch and the next they varied by three times
+  (149 to 477 in battle B alone), so the gain is within how differently the two battles were played.
+- So most of a real thumb's changes are real changes of direction or of walking, not wobble: a player in battle keeps
+  turning. Rounding to fewer directions (32) would cut a little more, at up to 5.6 degrees off; how much would need
+  the raw stream of a real battle, which no log keeps yet.
+- The Deck's own time to run a frame again: 11.1 and 11.5 ms; now 11.3 ms from 650 frames.
 
 ### 4.4 Copy only the memory that changed (built 29 November, tested on one PC and on the Steam Deck, committed; PortableKit patches 0135-0137)
 
