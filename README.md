@@ -330,8 +330,8 @@ anywhere on the machine or its SD card. The Japanese and Asian releases do not w
 
 **3. Run the setup.** Double-click it in the file manager (Dolphin on the Deck) and choose **Execute** if asked. If
 nothing happens, right-click it, **Properties**, **Permissions**, tick **Is executable**, and try again. It asks
-where to install (`~/Games/Dissidia012` unless you choose another folder), copies the game's program there and starts
-it. The game then asks for your ISO and whether to copy it into its folder, and sets itself up from it: it decrypts
+where to install (`~/Games/Dissidia012` unless you choose another folder, or `~/Games/Dissidia012-linux` when that
+folder already holds the Windows version), copies the game's program there and starts it. The game then asks for your ISO and whether to copy it into its folder, and sets itself up from it: it decrypts
 the game's program and compiles the game's code with the compiler that comes with it. That takes a few minutes
 (about 8 on a Steam Deck), and then the game starts. Nothing is downloaded, and nothing made from your disc leaves
 your machine.
@@ -363,7 +363,8 @@ cannot open, it asks them in a terminal window. SteamOS has all of these.
   `Dissidia012-BgmMaker-<version>-x86_64.AppImage`. Make it executable as in step 3 and open it; nothing is
   installed. It finds the game by itself, and if you have more than one copy, it asks which one and remembers.
   Kept in the game's folder, it always works on that copy.
-- Install it in a folder of its own: the setup will not install over the Windows version's folder (a Proton install).
+- The setup never installs over the Windows version's folder (a Proton install). When `~/Games/Dissidia012` holds
+  it, the setup suggests `~/Games/Dissidia012-linux` instead.
 - The Linux build and setup are made on a Windows PC with WSL; see [docs/port/platforms.md](docs/port/platforms.md).
 
 ## Quick start (Android)

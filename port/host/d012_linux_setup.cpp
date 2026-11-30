@@ -3,9 +3,11 @@
 // runs `D012Native --linux-setup` from the AppImage when there is a desktop:
 //
 //  1. Where to install: ~/Games/Dissidia012 unless the player chooses another
-//     folder in the setup's file browser. A folder with the Windows version in
-//     it (D012Native.exe, a Proton install), the home folder itself and a
-//     folder that cannot be written are refused.
+//     folder in the setup's file browser, or ~/Games/Dissidia012-linux when
+//     that one holds the Windows version (a Proton install), another copy or
+//     other files (folder_in). A folder with the Windows version in it
+//     (D012Native.exe), the home folder itself and a folder that cannot be
+//     written are refused.
 //  2. The program copied there from the AppImage's payload/, with progress:
 //     each file under a temporary name, then renamed over the previous one
 //     (Linux renames over a running program, never writes into it). data/
@@ -97,7 +99,9 @@ float font() { return ui::Layer::get().font_size(); }
 
 fs::path home() { return ui::FileBrowser::home(); }
 
-fs::path default_folder() { return home() / "Games" / "Dissidia012"; }
+// The names the game's own folder is given, in order of preference (folder_in).
+constexpr const char *kFolderNames[] = {"Dissidia012", "Dissidia012-linux", "Dissidia012-linux-2",
+                                        "Dissidia012-linux-3"};
 
 fs::path applications() {
     const char *xdg = std::getenv("XDG_DATA_HOME");
@@ -118,7 +122,7 @@ std::string problem_with(const fs::path &dir) {
     std::error_code ec;
     const std::string shown = utf8(dir);
     const std::string own_folder =
-        "Choose a folder of its own for the game, such as " + utf8(default_folder()) + ".";
+        "Choose a folder of its own for the game, such as " + utf8(home() / "Games" / kFolderNames[0]) + ".";
     if (shown.find('\n') != std::string::npos) return "Choose a folder without a line break in its name.";
     if (dir == dir.root_path() || fs::equivalent(dir, home(), ec)) return own_folder;
     if (fs::equivalent(dir, portablekit::executable_directory(), ec)) return "The setup runs from this folder. " + own_folder;
@@ -139,24 +143,60 @@ bool installed_in(const fs::path &dir) {
     return fs::is_regular_file(dir / "D012Native", ec) && fs::is_regular_file(dir / "setup.ini", ec);
 }
 
+// A folder that does not exist yet, or one with nothing in it.
+bool empty_or_missing(const fs::path &dir) {
+    std::error_code ec;
+    if (!fs::exists(dir, ec)) return true;
+    return fs::is_directory(dir, ec) && fs::directory_iterator(dir, ec) == fs::directory_iterator() && !ec;
+}
+
+// The game's own folder inside `base`: the first of kFolderNames that is free
+// (missing or empty) or holds a copy this setup installed, and that nothing
+// else refuses. So ~/Games/Dissidia012 holding the Windows version (a Proton
+// install), another copy or other files is passed over for
+// ~/Games/Dissidia012-linux, and the file browser, which makes no folders, is
+// not needed for it. With none free, the first name: the screen says why it
+// cannot be used.
+fs::path folder_in(const fs::path &base) {
+    for (const char *name : kFolderNames) {
+        const fs::path dir = base / name;
+        if (problem_with(dir).empty() && (installed_in(dir) || empty_or_missing(dir))) return dir;
+    }
+    return base / kFolderNames[0];
+}
+
+fs::path default_folder() { return folder_in(home() / "Games"); }
+
 // Where the game goes when the player chooses `chosen`: the folder itself when
 // it is empty or holds a copy of the game already (its program, or data/ with a
-// memory stick), else a folder of its own inside it. The file browser makes no
-// folders, so choosing ~/Games, say, puts the game in ~/Games/Dissidia012
-// rather than among whatever else is there.
+// memory stick), else a folder of its own inside it (folder_in). The file
+// browser makes no folders, so choosing ~/Games, say, puts the game in
+// ~/Games/Dissidia012 rather than among whatever else is there.
 fs::path install_folder_in(const fs::path &chosen) {
     std::error_code ec;
     if (installed_in(chosen) || fs::is_regular_file(chosen / "D012Native", ec) ||
         fs::is_directory(chosen / "data" / "ms0", ec))
         return chosen;
-    if (fs::is_directory(chosen, ec) && fs::directory_iterator(chosen, ec) == fs::directory_iterator() && !ec)
-        return chosen;
-    return chosen / "Dissidia012";
+    if (fs::is_directory(chosen, ec) && empty_or_missing(chosen)) return chosen;
+    return folder_in(chosen);
+}
+
+// Why folder_in passed over the first name for `dir`, or nothing.
+std::string passed_over(const fs::path &dir) {
+    std::error_code ec;
+    if (dir.filename() == kFolderNames[0]) return {};
+    const fs::path usual = dir.parent_path() / kFolderNames[0];
+    if (!fs::exists(usual, ec)) return {};
+    // The path is on the line above, so the usual folder by its name alone.
+    const std::string name = std::string(kFolderNames[0]) + " next to it holds ";
+    if (fs::exists(usual / "D012Native.exe", ec)) return name + "the Windows version of the port (for Proton).";
+    if (fs::exists(usual / "D012Native", ec)) return name + "another copy of the game.";
+    return name + "other files.";
 }
 
 enum class Answer { Install, ChooseFolder, Quit };
 
-Answer ask_where(const fs::path &dir) {
+Answer ask_where(const fs::path &dir, const std::string &note) {
     ui::Layer &layer = ui::Layer::get();
     const std::string problem = problem_with(dir);
     const bool update = problem.empty() && installed_in(dir);
@@ -183,6 +223,7 @@ Answer ask_where(const fs::path &dir) {
             ui::section("Install folder");
             ImGui::Indent(std::round(16.0f * layer.scale()));
             ui::paragraph(utf8(dir), ui::colors::kTextDim);
+            if (problem.empty() && !note.empty()) ui::paragraph(note, ui::colors::kTextDim);
             if (!problem.empty())
                 ui::paragraph(problem, ui::colors::kDanger);
             else if (update)
@@ -236,7 +277,7 @@ std::optional<fs::path> choose_folder(const fs::path &dir) {
             ui::begin_content();
             const ui::FileBrowser::Result result = browser.frame(back);
             layer.set_description("Open a folder and choose Install in this folder. The game goes in it when it is "
-                                  "empty or holds the game already, else in a Dissidia012 folder inside it.");
+                                  "empty or holds the game already, else in a folder of its own inside it.");
             ui::begin_footer();
             ui::hints({{ui::Control::Confirm, "Open"}, {ui::Control::Back, "Up a folder"}});
             ui::end_panel();
@@ -555,11 +596,16 @@ int main(int, char **) {
     ui::Layer &layer = ui::Layer::get();
     layer.set_interactive(true);
     fs::path dir = default_folder();
+    // Why the folder is not the usual one, when folder_in passed it over.
+    std::string note = passed_over(dir);
     for (;;) {
-        const Answer answer = ask_where(dir);
+        const Answer answer = ask_where(dir, note);
         if (layer.window_closed() || answer == Answer::Quit) return 0;
         if (answer == Answer::ChooseFolder) {
-            if (const std::optional<fs::path> chosen = choose_folder(dir)) dir = install_folder_in(*chosen);
+            if (const std::optional<fs::path> chosen = choose_folder(dir)) {
+                dir = install_folder_in(*chosen);
+                note = dir == *chosen ? std::string() : passed_over(dir);
+            }
             if (layer.window_closed()) return 0;
             continue;
         }

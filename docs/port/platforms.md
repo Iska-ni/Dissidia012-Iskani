@@ -248,14 +248,16 @@ The AppImage's setup no longer uses zenity. On a desktop, `AppRun` runs `payload
 AppImage (`port/host/d012_linux_setup.cpp`), with a temporary data directory so nothing is written into the
 AppImage. Its screens use the port's theme ([menu.md](menu.md), "The look") and PortableKit's widgets:
 
-- **Install Dissidia 012 (PC port) <version>:** what the setup does, the install folder (`~/Games/Dissidia012`),
-  Install here (Update here over a copy already there, with a note that saves, settings and mods stay), Choose
-  another folder, and the menu entry's "Add to Steam" note. Refused, in red: a folder with the Windows version
-  (`D012Native.exe`), the home folder itself, the root, the setup's own folder, a file, a folder that cannot be
-  written.
+- **Install Dissidia 012 (PC port) <version>:** what the setup does, the install folder, Install here (Update here
+  over a copy already there, with a note that saves, settings and mods stay), Choose another folder, and the menu
+  entry's "Add to Steam" note. The folder is the first of `~/Games/Dissidia012`, `Dissidia012-linux`,
+  `Dissidia012-linux-2` and `-3` that is missing, empty or a copy this setup installed (`folder_in`), with a line
+  saying why when it is not the first: "Dissidia012 next to it holds the Windows version of the port (for
+  Proton)", another copy, or other files. Refused, in red: a folder with the Windows version (`D012Native.exe`),
+  the home folder itself, the root, the setup's own folder, a file, a folder that cannot be written.
 - **Choose the install folder:** PortableKit's file browser, folders only, with "Install in this folder". The
-  browser makes no folders, so a chosen folder that holds other things gets `Dissidia012` inside it; an empty one,
-  or one with the game already in it, is used as it is.
+  browser makes no folders, so a chosen folder that holds other things gets a folder of its own inside it, by the
+  same names; an empty one, or one with the game already in it, is used as it is.
 - **Installing the program:** PortableKit's progress screen (`run_task`) while the payload is copied, each file
   under `.setup-part` and renamed over the old one; `data/` and `game-code/` are left alone. Then `setup.ini` gets
   the version (other lines kept: the menu's Download and install looks for the file) and the menu entry is written
@@ -284,11 +286,19 @@ with the icon there, All set, Play, the game's first screen, quit with code 0. A
 without compiling. The setup again into the same folder (Update here): a save kept, `main.so` untouched, the game
 started. `D012_NO_RENDER=1`: "the setup asks as text". The text setup unattended: installed and compiled in 172 s
 (324 parts in 2 min 39 s), menu entry with the icon, and the next start did not compile. The welcome screen quit
-with Esc: exit 139 before patch 0138, 1 after. The RecompLauncher mode's 31 checks pass.
+with Esc: exit 139 before patch 0138, 1 after. The RecompLauncher mode's 31 checks pass. The default folder in five
+homes: nothing yet (`Dissidia012`), a setup copy there (Update here), the Windows version there (`Dissidia012-linux`
+with the line), that and another copy in `Dissidia012-linux` (`Dissidia012-linux-2`), and `~/Games` chosen in the
+browser beside the Windows version (`Dissidia012-linux`).
 
-**Not checked yet:** a real desktop and the Steam Deck (Desktop Mode, and Game Mode with the AppImage added to
-Steam), a controller on these screens, KDE's menu picking up the icon, the browser's System dialog, and the
-AppImage run through FUSE rather than unpacked.
+V (Steam Deck, Desktop Mode, 30 November, run by the owner, who reported it works; the rest read back over SSH):
+installed into an empty `~/Games/Dissidia012-setuptest` (the Deck's `~/Games/Dissidia012` is the Proton copy; this
+was before the default above), the disc used in place from the Proton copy, 324 parts compiled on the screens in
+8 min 28 s; `main.so`, `dissidia012.png` and the menu entry with the icon written; the log shows the Deck's
+controller connected and no crash lines.
+
+**Not checked yet:** Game Mode with the AppImage added to Steam, a desktop other than the Deck's, the browser's
+System dialog, and the AppImage run through FUSE rather than unpacked.
 
 ## Next steps, if wanted
 
