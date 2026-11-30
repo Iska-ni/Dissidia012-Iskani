@@ -36,6 +36,9 @@
 //   Where below in its order, the lobbies' sixteen in theirs, for the players
 //   online with that tag.
 //
+// A battle's report (d012_battle_report.hpp), "D0NR", is handed to
+// Options::report and answered with nothing.
+//
 // It needs nothing of PortableKit's, so the server program builds it alone.
 // MIT licence; see port/README.md.
 
@@ -109,6 +112,10 @@ struct Options {
     std::function<Counts(std::string_view version)> status;
     // The answer to WHERE for a version tag. Null: WHERE goes unanswered.
     std::function<Where(std::string_view version)> where;
+    // A battle's report: its line (d012_battle_report.hpp, already checked)
+    // and the IPv4 address it came from (network byte order), for a limit,
+    // not for the log. Null: reports are dropped.
+    std::function<void(const std::string &line, std::uint32_t address)> report;
     // How the log names it.
     std::string name = "battle-relay";
     // A line about each battle on standard output: every 30 s while the relay

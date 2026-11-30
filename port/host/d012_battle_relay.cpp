@@ -8,6 +8,8 @@
 
 #include "d012_battle_relay.hpp"
 
+#include "d012_battle_report.hpp"
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -457,6 +459,14 @@ void run(const Options &options) {
                                                       reinterpret_cast<sockaddr *>(&from), &from_size));
             if (got < 0) break;
             const auto size = static_cast<std::size_t>(got);
+            // A battle's report: its own magic, so it is told apart first; only
+            // from an address the relay admits, as a battle's datagrams.
+            if (size > battle_report::kHead && std::memcmp(data, battle_report::kMagic, 4u) == 0) {
+                if (options.report && (!options.admit || options.admit(from.sin_addr.s_addr)))
+                    if (const std::optional<std::string> line = battle_report::read(data, size))
+                        options.report(*line, from.sin_addr.s_addr);
+                continue;
+            }
             if (size < kHead || std::memcmp(data, kMagic, 4u) != 0) continue;
             if (data[4] == kStatus) {
                 // Answered only to a query at least as long as the answer, so

@@ -18,6 +18,7 @@
 // MIT licence; see port/README.md.
 
 #include "d012_battle_relay.hpp"
+#include "d012_battle_report.hpp"
 #include "d012_where.hpp"
 
 #include "adhoc/protocol.hpp"
@@ -347,6 +348,15 @@ int main(int argc, char **argv) {
     relay.name = "battle-relay";
     relay.report_battles = true;
     relay.who = [&online](std::uint32_t address) { return online.name_at(address); };
+    // Battles' reports (d012_battle_report.hpp; netcode review 4.1), sent only
+    // by players who turned them on: logged as they came, never with the
+    // address, and at most a few a minute from one address. Only the relay's
+    // thread calls this.
+    relay.report = [limiter = d012::net::battle_report::Limiter{}](const std::string &line,
+                                                                    std::uint32_t address) mutable {
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (limiter.take(address, line, now)) std::cout << "[report] " << line << std::endl;
+    };
     d012::net::relay::start(std::move(relay));
 
     std::signal(SIGINT, on_signal);

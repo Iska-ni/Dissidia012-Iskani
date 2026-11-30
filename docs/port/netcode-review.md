@@ -247,7 +247,7 @@ pitch, as PCSX2 and Dolphin do, which sounds better but is more work (no library
 their own 1 ms hold, so a battle slowed this way may still make its watchers wait); the Deck as the slower copy;
 two machines over the internet.
 
-### 4.1 Log what is missing (built 29 November, tested on one PC and on the Steam Deck, committed; the server line not built)
+### 4.1 Log what is missing (built 29 November, tested on one PC and on the Steam Deck, committed; the server line built 30 November)
 
 The plan: add to the link's reports the frames that ran on a guess, wrong guesses split by what differed, time spent
 redoing frames, and frames that came late. Optionally, one line of numbers at the end of each battle sent to the
@@ -258,6 +258,38 @@ numbers rather than guesses.
 **The owner's condition for the server line (29 November):** it is sent only if the player turns it on: an opt-in
 option worded "Send diagnostic network battle logs to the server", off by default, so each player decides
 whether that information goes out.
+
+**The server line, built (30 November, on the owner's "do the opt-in server line (4.1) now"; committed on "Commit only"; the server not deployed).**
+- **The switch:** Network page, Online battles, last row: "Send diagnostic network battle logs to the server", off by
+  default (`online.battle_reports`; `D012_NET_BATTLE_REPORTS` for tests). Its help says what goes and what does not.
+- **What goes** (`net::battle::report`, called as a battle ends, before its link closes): one line of `key=value`
+  numbers, only for a Play online battle (never a hosted or joined session, so nothing goes to another player). The
+  battle's tag, side, path, platform (with the Steam Deck told apart by Steam's `SteamDeck`), release and build, the
+  delay, rollback window, stick directions and this device's redo time; the link's totals for the whole battle
+  (round trip, waits, guesses and wrong guesses by part; the 30-second figures now also add up into `Link::totals`);
+  and the battle code's (go backs, frames run again, late frames, the longest gap, save and restore times). No address,
+  nickname or input. Said twice, from the battle's own socket to the server's battle relay port.
+- **The packet** (`port/host/d012_battle_report.hpp`): "D0NR", format 1, then the line, ASCII letters, digits and
+  ` =./_-,:` only, at most 600 bytes. Its own four letters: a server from before drops it at its first check, where a
+  "D0NL" packet of an unknown kind would be passed on to other copies as a battle's.
+- **The server** (`port/server/d012_server.cpp`, `Options::report` in the relay): only from an address the relay
+  admits (a player logged in), the line checked again and logged as `[report] …` without the address, at most six a
+  minute from one address and 600 in all, and a line the same address sent in the last minute not again. The fields
+  are listed in [Running a server](run-a-server.md); [Play online](play-online.md) tells players.
+- `test_battle_report`: a report reads back; other characters become `_` as it is written; the battle link's
+  packets, another format, an empty line, a longer one and a line with a character outside (a zero byte included:
+  red-checked, as `strchr` finds the string's end) are refused; the server's limits.
+- Needs the server deployed and a release; until then players' copies send to a server that drops the reports.
+- **On the Steam Deck (V, 30 November, round 11):** the Deck's test install (Linux 32081eef) against this PC's copy
+  (17d7b75b) through this PC's server built from this tree, one battle (10653209) played to its end on the home
+  network. The owner turned the switch on in the Deck's menu (`online.battle_reports=1` in its settings). The server
+  logged one `[report]` line for the Deck (both copies of the datagram came; one was taken), without an address:
+  `side=join path=direct os=steamdeck ver=0.9.0 build=8fd3410b delay=1 window=7 stick=64 redo_each=11.3 rt=6/2/180
+  ... guessed=137 wrong=27 wrong_parts=20,11,0,0 end=they_left frames=3604 back=13 rerun=30 most_at_once=6 ...
+  late=19 longest_gap_ms=100.5 save_ms=1.3 restore_ms=1.9`. The PC's copy sent none, as designed: the test copy
+  reaches the server by a test switch (`D012_ADHOC_SERVER`), which is a joined session, not Play online.
+- Two first challenges in rounds 10 and 11 were "canceled" on the PC's screen ("connection timed out" on the Deck's);
+  each second one went through. Not looked into; not new to these builds as far as is known.
 
 **Built.**
 - The link's 900-frame report (`[battle-net] frames N-M`) ends, with rollback, with "guessed N frames, M wrong

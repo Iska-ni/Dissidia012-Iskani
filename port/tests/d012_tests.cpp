@@ -15,6 +15,7 @@
 #include "cheats/cwcheat.hpp"
 #include "d012_battle_cheat_codes.hpp"
 #include "d012_battle_relay.hpp"
+#include "d012_battle_report.hpp"
 #include "d012_data_install_rules.hpp"
 #include "d012_discord_rules.hpp"
 #include "d012_dlc_packs_plan.hpp"
@@ -2219,6 +2220,54 @@ void test_wrong_parts() {
     expect(wrong_parts(base, b) == (kWrongRightStick | kWrongMouse), "wrong parts: the right stick and the mouse");
 }
 
+// A battle's report to the server (host/d012_battle_report.hpp, netcode review
+// 4.1): the packet read back, anything else refused, and the server's limit.
+void test_battle_report() {
+    namespace br = d012::net::battle_report;
+    const auto bytes = [](const std::string &s) { return reinterpret_cast<const std::uint8_t *>(s.data()); };
+    const std::string line = "v=1 battle=10436442 side=lead path=direct os=steamdeck ver=0.9.0 rt=200/198/215";
+    const std::string packet = br::packet(line);
+    const std::optional<std::string> back = br::read(bytes(packet), packet.size());
+    expect(back && *back == line, "battle report: a report reads back");
+    const std::string odd = br::packet("name=Bob\n\"quoted\" <x>");
+    const std::optional<std::string> cleaned = br::read(bytes(odd), odd.size());
+    expect(cleaned && cleaned->find_first_of("\n\"<>") == std::string::npos,
+           "battle report: other characters become _ as it is written");
+    std::string link = packet;
+    link[3] = 'L';  // the battle link's D0NL
+    expect(!br::read(bytes(link), link.size()), "battle report: the battle link's packets are not reports");
+    std::string format = packet;
+    format[4] = 2;
+    expect(!br::read(bytes(format), format.size()), "battle report: another format is not read");
+    std::string bad = packet;
+    bad.back() = '\n';
+    expect(!br::read(bytes(bad), bad.size()), "battle report: a line with another character is refused");
+    bad.back() = '\0';
+    expect(!br::read(bytes(bad), bad.size()), "battle report: a line with a zero byte is refused");
+    const std::string head = br::packet("");
+    expect(!br::read(bytes(head), head.size()), "battle report: an empty report is refused");
+    const std::string longest = br::packet(std::string(br::kLongest + 50u, 'a'));
+    expect(longest.size() == br::kHead + br::kLongest && br::read(bytes(longest), longest.size()),
+           "battle report: a long line is cut to the longest");
+    std::string too_long(br::kMagic, 4u);
+    too_long.push_back(static_cast<char>(br::kFormat));
+    too_long.append(br::kLongest + 1u, 'a');
+    expect(!br::read(bytes(too_long), too_long.size()), "battle report: a longer one is refused");
+
+    br::Limiter limit;
+    expect(limit.take(1u, "a", 0.0), "battle report: the first is taken");
+    expect(!limit.take(1u, "a", 0.05), "battle report: the same line again is not");
+    expect(limit.take(2u, "a", 0.1), "battle report: the same line from another address is");
+    int taken = 1;
+    for (int i = 0; i < 10; ++i) taken += limit.take(1u, "b" + std::to_string(i), 1.0 + i) ? 1 : 0;
+    expect(taken == static_cast<int>(br::Limiter::kEach), "battle report: at most six a minute from one address");
+    expect(limit.take(1u, "later", 61.0), "battle report: the next minute takes it again");
+    br::Limiter all;
+    std::uint32_t in_all = 0u;
+    for (std::uint32_t a = 0; a < 1000u; ++a) in_all += all.take(a, "x", 1.0) ? 1u : 0u;
+    expect(in_all == br::Limiter::kAll, "battle report: at most six hundred a minute in all");
+}
+
 // A moving left stick sent in fewer steps (host/d012_stick_round.hpp, netcode
 // review 4.3): every pair of bytes, with the game's and the walk's default dead
 // zones, must keep what the battle reads (the eight-way bits, walking or not,
@@ -3730,6 +3779,7 @@ int main(int argc, char **argv) {
     test_rollback_delay();
     test_stick_rest();
     test_stick_round();
+    test_battle_report();
     test_wrong_parts();
     test_stored_bytes();
 #if defined(D012_TESTS_GUEST_MEMORY)

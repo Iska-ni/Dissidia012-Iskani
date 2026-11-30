@@ -117,7 +117,20 @@ players share an address):
   slacks should be about the same.
 
 A direct battle passes nothing through the server, so for those the copies' own logs (`data/logs/D012Native.log`,
-its `[battle-net]` lines) are the place to look. The official server keeps a week, with this in
+its `[battle-net]` lines) are the place to look, or the players' battle reports.
+
+**Battle reports.** A player who turns on **Send diagnostic network battle logs to the server** (off by default) has
+their game send one `[report]` line at the end of each Play online battle, direct or through the relay. The server
+logs it as it came, without the address, at most six a minute from one address. Its fields (`key=value`):
+`battle` (the battle's tag, as in the `[battle-relay]` lines), `side` (`lead` or `join`), `path`, `os` (`windows`,
+`linux`, `steamdeck`, `android`, `macos`), `ver` and `build` (the release and the build's first 8 hash digits),
+`delay` (input delay in frames), `window` (rollback's, 0 for none), `stick` (the directions a moving stick is sent
+in), `redo_each` (ms this device takes to run a frame again), `rt` (round trip in ms: average/least/most), `waits`,
+`waited_ms` and `longest_wait_ms`, `guessed` (frames run on a guess) and `wrong` (guesses the real input showed
+wrong) with `wrong_parts` (buttons, left stick, right stick, mouse), `end` (`ended`, `they_left` or `lost`), then the
+battle's `frames`, `back` (times it went back), `rerun` (frames run again), `most_at_once`, `ran_on_guess`,
+`redo_ms`, `late` (frames begun over 40 ms after the one before), `longest_gap_ms`, `save_ms` and `restore_ms` (each,
+on average). A server built before battle reports drops them unread. The official server keeps a week, with this in
 `/etc/systemd/journald.conf.d/dissidia-retention.conf` (then `systemctl restart systemd-journald`):
 
 ```

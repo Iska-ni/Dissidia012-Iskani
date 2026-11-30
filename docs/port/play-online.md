@@ -208,6 +208,11 @@ Everyone plays online, or hosts or joins one session. Then, in the game:
   included.
 - **Every game on your release** can see how many players are in each lobby, in battles and in Group Battle. Not
   who they are.
+- **Battle reports**, only if you turn on **Send diagnostic network battle logs to the server** (Network page,
+  Online battles; off by default): after each Play online battle your game sends the server one line of numbers about
+  the connection: the round trip, input delay, rollback's guesses and corrections and how long they took, waits, your
+  platform and the game's version. No address, nickname or button presses; the server logs the line without the
+  address it came from. They help improve online play.
 
 How to run a server of your own: [Running a server](run-a-server.md). To use one, type its address in **Online
 server** on the Network page (under Ad hoc play); Play Online then goes there.

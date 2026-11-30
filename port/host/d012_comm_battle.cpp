@@ -213,6 +213,19 @@ rollback_delay::RedoCost read_redo_cost() {
     return rollback_delay::platform_guess();
 }
 
+// The battle code's figures for the battle's report to the server, if the
+// player sends them (net::battle::report; netcode review 4.1).
+std::string report_part(const Rollback &r, std::uint32_t frames) {
+    const auto each = [](std::chrono::steady_clock::duration d, std::uint64_t n) {
+        return n == 0u ? std::string("0") : one_place(millis(d) / static_cast<double>(n));
+    };
+    return "frames=" + std::to_string(frames) + " back=" + std::to_string(r.rollbacks) + " rerun=" +
+           std::to_string(r.rerun) + " most_at_once=" + std::to_string(r.longest) + " ran_on_guess=" +
+           std::to_string(r.guessed) + " redo_ms=" + one_place(millis(r.redo_time)) + " late=" +
+           std::to_string(r.slow) + " longest_gap_ms=" + one_place(millis(r.slowest)) + " save_ms=" +
+           each(r.save_time, r.saves - r.whole) + " restore_ms=" + each(r.restore_time, r.rollbacks);
+}
+
 // The battle that ends: what its frames run again teach.
 void learn_redo_cost(const Rollback &r) {
     const rollback_delay::RedoCost before = read_redo_cost();
@@ -720,6 +733,7 @@ void run_leave_battle(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     seen_again();
     if (s.linked) {
         std::cout << "[comm-battle] this copy leaves the battle at frame " << s.frame << std::endl;
+        net::battle::report(report_part(rollback(), s.frame));
         net::battle::close(s.frame);
         s.linked = false;
         learn_redo_cost(rollback());
@@ -808,6 +822,7 @@ void wrap_clock(portablekit::HleRegistrar &hle, const ClockImport &clock) {
 constexpr const char *kDelayKey = "online.input_delay";
 constexpr const char *kAlwaysRelayKey = "online.always_relay";
 constexpr const char *kRollbackKey = "online.rollback";
+constexpr const char *kReportsKey = "online.battle_reports";
 
 // A key of settings.ini, kept as PortableKit keeps its own; it leaves the
 // port's keys alone.
@@ -889,6 +904,27 @@ void network_rows() {
         rollback_on = !rollback_on;
         write_setting(kRollbackKey, rollback_on ? "auto" : "off");
     }
+
+    // Battle reports (net::battle::report; netcode review 4.1): off unless
+    // the player turns them on.
+    static bool reports_on = [] {
+        const std::string text = net::setting("D012_NET_BATTLE_REPORTS", kReportsKey);
+        return text == "1" || text == "true" || text == "on" || text == "yes";
+    }();
+    ui::RowOptions report_options;
+    report_options.description =
+        "After each Play online battle, your game sends the server one line of numbers about how the connection "
+        "went: the round trip, input delay, how often your game corrected a guess and how long that took, waits, "
+        "your platform and the game's version. No address, nickname or button presses. It helps improve online "
+        "play. Off unless you turn it on.";
+    if (const char *text = std::getenv("D012_NET_BATTLE_REPORTS"); text != nullptr && *text != '\0') {
+        report_options.disabled = true;
+        report_options.note = "Set by D012_NET_BATTLE_REPORTS";
+    }
+    if (ui::toggle_row("Send diagnostic network battle logs to the server", reports_on, report_options)) {
+        reports_on = !reports_on;
+        write_setting(kReportsKey, reports_on ? "1" : "0");
+    }
 }
 
 // The port's lines at the head of a saved network log: what both fighters'
@@ -900,11 +936,13 @@ void network_log_lines(std::vector<std::string> &lines) {
     const std::string delay = net::setting("D012_NET_DELAY", kDelayKey);
     const std::string always = net::setting("D012_NET_ALWAYS_RELAY", kAlwaysRelayKey);
     const std::string rollback = net::setting("D012_NET_ROLLBACK", kRollbackKey);
+    const std::string reports = net::setting("D012_NET_BATTLE_REPORTS", kReportsKey);
     lines.push_back(std::string("analog movement in battle (this player's): ") +
                     (decomp::analog_battle_setting() ? "on" : "off"));
     lines.push_back("battle: UDP " + std::to_string(net::battle::port()) + ", input delay " +
                     (delay.empty() ? "auto" : delay) + ", rollback " + (rollback.empty() ? "auto" : rollback) +
-                    ", always through the server " + (always.empty() ? "0" : always));
+                    ", always through the server " + (always.empty() ? "0" : always) + ", battle reports " +
+                    (reports.empty() ? "0" : reports));
     if (const std::string path = net::battle::last_path(); !path.empty()) lines.push_back("last battle: " + path);
     if (const std::string why = net::battle::why_not(); !why.empty())
         lines.push_back("last battle that could not start: " + why);
