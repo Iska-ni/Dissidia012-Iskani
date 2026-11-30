@@ -294,7 +294,7 @@ swinging facing, 10 to 14 degrees); the zone column is frames 15 to 240 there (`
 | Saved replays | A replay keeps eight-way bits; an analog battle replays as a different fight | V; fixed by the replay track (`replay-input-track.md`) |
 | Saved replays, today | The right-stick camera (on by default) is not recorded either: an eight-way battle whose camera it turned replays as a different fight | V (`replay-input-track.md` 1) |
 | Playing a replay | Every check of the walk passed, so the analog walk would have steered eight-way replays off too | V; fixed (8.6) |
-| Online, the port's link | Both copies get the full sticks and work out the same walk | I (the code); not run |
+| Online, the port's link | Both copies get the same sticks and work out the same walk. With rollback a moving left stick is sent as its direction rounded to one of 64, with the same bits and walk or no walk (netcode review 4.3); an eight-way walker's as one of nine points | V (Steam Deck rounds 7-9; rounding: the tests) |
 | Online, the game's own exchange | Sticks rebuilt as 0/0x80/0xFF: the exact eight ways, and a half push does not move | I |
 | Rollback | No more rollbacks than now, but its corrections show; the walk's own state was not in save states | I; state fixed (8.6) |
 | Settings between copies | The dead zone was not compared | fixed (8.6) |

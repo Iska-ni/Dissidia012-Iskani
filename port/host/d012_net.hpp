@@ -169,6 +169,11 @@ Pads exchange(std::uint64_t frame, const input::Pad &mine);
 // `frames` frames of its earlier battles, 0 for a guess: sent as the next
 // battle links (d012_rollback_delay.hpp). D012_NET_REDO_MS sets it for a test.
 void set_redo_cost(double ms, std::uint32_t frames);
+// The directions this battle sends a moving left stick in (d012_stick_round.hpp):
+// the leading copy's D012_NET_STICK_STEPS, else stick_round::kSteps; 0 sends
+// the stick as it is. Both copies use the leading copy's, sent as the battle
+// links.
+[[nodiscard]] std::uint32_t stick_steps();
 // Rollback's exchange: both pads for `frame` without waiting for the other's,
 // guessed (`guessed`) when it has not come. A frame run again (`rerun`) keeps
 // the input this copy sent for it, sends nothing and never waits.

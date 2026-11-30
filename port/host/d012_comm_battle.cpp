@@ -45,6 +45,7 @@
 #include "d012_rollback_ring.hpp"
 #include "d012_source_hash.hpp"
 #include "d012_stick_rest.hpp"
+#include "d012_stick_round.hpp"
 
 #include "adhoc/session.hpp"
 #include "hle/hle_common.hpp"
@@ -368,8 +369,9 @@ input::Pad sample_mine(Guest *g, int player) {
     if ((mine.extra & ext::kExtraR3) != 0u) mine.buttons |= kSelect;
     // A stick the battle reads as at rest goes out exactly at rest, so a nudge
     // that moves nothing is no wrong guess for the other copy
-    // (d012_stick_rest.hpp). D012_NET_NO_REST=1 sends the sticks as they are
-    // (a test switch; the two copies need not match).
+    // (d012_stick_rest.hpp), and a moving left stick as a fixed point for what
+    // the battle reads from it (d012_stick_round.hpp). D012_NET_NO_REST=1 sends
+    // the sticks as they are (a test switch; the two copies need not match).
     static const bool raw = flag("D012_NET_NO_REST");
     if (!raw) {
         stick_rest::Zones zones;
@@ -378,8 +380,11 @@ input::Pad sample_mine(Guest *g, int player) {
         zones.camera = net::battle::camera(player).dead_zone;
         zones.camera_on = camera::enabled();
         const stick_rest::Sticks rested = stick_rest::rest({mine.lx, mine.ly, mine.rx, mine.ry}, zones);
-        mine.lx = rested.lx;
-        mine.ly = rested.ly;
+        const stick_round::Left left =
+            stick_round::round_left(rested.lx, rested.ly, net::battle::camera(player).analog_walk,
+                                    net::battle::stick_steps(), zones.walk, zones.game);
+        mine.lx = left.x;
+        mine.ly = left.y;
         mine.rx = rested.rx;
         mine.ry = rested.ry;
     }

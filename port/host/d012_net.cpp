@@ -12,7 +12,9 @@
 //   (u8 length and bytes each; battle::must_match()), then its rollback: u8
 //   window (0 off), u16 the time it takes to run a battle frame again in
 //   tenths of a ms and u32 the frames that was learned from (0: a guess;
-//   d012_rollback_delay.hpp).
+//   d012_rollback_delay.hpp), then u8 the directions a moving left stick is
+//   sent in (0: as it is; the leading copy's counts for both;
+//   d012_stick_round.hpp).
 // - REFUSE (7), the listening copy's answer to a HELLO of another version or
 //   with other must-match values: u8 length and what differs, for the player.
 // - INPUT (3): u64 how many of the other copy's frames this copy holds (all
@@ -91,6 +93,7 @@
 #include "d012_battle_relay.hpp"
 #include "d012_frame_balance.hpp"
 #include "d012_rollback_delay.hpp"
+#include "d012_stick_round.hpp"
 #include "d012_where.hpp"
 
 #include "adhoc/session.hpp"
@@ -165,7 +168,7 @@ constexpr std::uint8_t kHere = 8u;  // the leading copy, to the relay: "I am her
 constexpr std::uint8_t kWatch = 9u;
 constexpr std::uint8_t kStream = 10u;
 constexpr std::uint8_t kPunch = 14u;  // 12 and 13 are the relay's ASK and INTRO
-constexpr std::uint32_t kVersion = 10u;
+constexpr std::uint32_t kVersion = 11u;
 constexpr std::size_t kHead = 8u;
 constexpr std::size_t kInputHead = kHead + 52u;
 constexpr std::size_t kLocalSize = 16u;
@@ -312,6 +315,9 @@ struct Link {
     // long it takes to run a frame again (d012_rollback_delay.hpp).
     std::uint32_t their_window = 0;
     rollback_delay::RedoCost their_redo;
+    // The leading copy's directions for a moving left stick, from its ABOUT
+    // (the joining copy's; d012_stick_round.hpp).
+    std::uint32_t their_stick_steps = 0;
     std::vector<std::uint32_t> probe_trips;
     std::uint32_t probe_median = 0;  // ms, once settle_delay has timed some
     bool lost = false;
@@ -456,6 +462,18 @@ rollback_delay::RedoCost &my_redo() {
     return cost;
 }
 
+// The directions this copy would have a moving left stick sent in, as the
+// leading copy (d012_stick_round.hpp): D012_NET_STICK_STEPS (a test switch,
+// 0 for none), else stick_round::kSteps.
+std::uint32_t my_stick_steps() {
+    static const std::uint32_t steps = [] {
+        const char *text = std::getenv("D012_NET_STICK_STEPS");
+        if (text == nullptr || *text == '\0') return stick_round::kSteps;
+        return static_cast<std::uint32_t>(std::min<unsigned long>(std::strtoul(text, nullptr, 10), 255ul));
+    }();
+    return steps;
+}
+
 // The camera block's flags byte: 1 invert X, 2 invert Y, 4 the player's
 // fighter walks by the analog stick in battle.
 std::uint8_t camera_flags(const battle::Camera &camera) {
@@ -473,7 +491,7 @@ void take_camera_flags(battle::Camera &camera, std::uint8_t flags) {
 // sensitivity, u8 flags (1 invert X, 2 invert Y, 4 analog walk in battle),
 // u8 count, then each item's what and value, each a u8 length and its bytes,
 // then u8 the rollback window, u16 a frame run again in tenths of a ms, u32
-// the frames that was learned from.
+// the frames that was learned from, u8 the directions for a moving left stick.
 void put_about(std::vector<std::uint8_t> &out) {
     const battle::Camera &camera = my_camera();
     for (const float value : {camera.dead_zone, camera.sensitivity}) {
@@ -500,6 +518,7 @@ void put_about(std::vector<std::uint8_t> &out) {
     out.resize(out.size() + 6u);
     put16(out, out.size() - 6u, static_cast<std::uint16_t>(std::clamp(std::lround(redo.ms * 10.0), 1l, 65535l)));
     put32(out, out.size() - 4u, redo.frames);
+    out.push_back(static_cast<std::uint8_t>(my_stick_steps()));
 }
 
 struct About {
@@ -507,6 +526,7 @@ struct About {
     std::vector<std::pair<std::string, std::string>> items;
     std::uint32_t window = 0;  // rollback's
     rollback_delay::RedoCost redo;
+    std::uint32_t stick_steps = 0;
 };
 
 std::optional<About> take_about(const std::uint8_t *data, std::size_t size) {
@@ -536,10 +556,11 @@ std::optional<About> take_about(const std::uint8_t *data, std::size_t size) {
         if (!take_text(what) || !take_text(value)) return std::nullopt;
         about.items.emplace_back(std::move(what), std::move(value));
     }
-    if (at + 7u > size) return std::nullopt;
+    if (at + 8u > size) return std::nullopt;
     about.window = data[at];
     about.redo.ms = get<std::uint16_t>(data + at + 1u) / 10.0;
     about.redo.frames = get<std::uint32_t>(data + at + 3u);
+    about.stick_steps = data[at + 7u];
     return about;
 }
 
@@ -1071,6 +1092,7 @@ void handle(Link &l, const std::uint8_t *data, std::size_t size, const sockaddr_
             l.their_fixed = std::min<std::uint32_t>(get<std::uint32_t>(data + kHead + 4u), 30u);
             l.their_window = about->window;
             l.their_redo = about->redo;
+            l.their_stick_steps = about->stick_steps;
         }
         // A HELLO comes through the relay until its copy is welcomed, whichever
         // path the battle takes.
@@ -1121,6 +1143,7 @@ void handle(Link &l, const std::uint8_t *data, std::size_t size, const sockaddr_
             l.their_camera = about->camera;
             l.their_window = about->window;
             l.their_redo = about->redo;
+            l.their_stick_steps = about->stick_steps;
         }
         if (go_direct && l.direct) {
             l.peer = *l.direct;
@@ -2153,6 +2176,12 @@ bool open(int player, std::uint32_t tag) {
     std::cout << "[battle-net] linked as player " << player << " for battle " << l.tag << " ("
               << (text.empty() ? path + ", " : std::string()) << (listen ? "leading" : "joined") << "): " << l.delay
               << " frames of input delay" << std::endl;
+    if (rollback != 0u) {
+        const std::uint32_t steps = stick_steps();
+        std::cout << "[battle-net] a moving left stick goes out "
+                  << (steps == 0u ? std::string("as it is") : "in " + std::to_string(steps) + " directions")
+                  << " (the leading copy's choice)" << std::endl;
+    }
     return true;
 }
 
@@ -2184,6 +2213,11 @@ Pads exchange(std::uint64_t frame, const input::Pad &mine) {
 }
 
 std::uint32_t rollback_frames() { return rollback; }
+
+std::uint32_t stick_steps() {
+    const Link &l = battle_link();
+    return l.player1 ? my_stick_steps() : l.their_stick_steps;
+}
 
 void set_redo_cost(double ms, std::uint32_t frames) {
     static const double test_ms = [] {

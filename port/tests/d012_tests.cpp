@@ -31,6 +31,7 @@
 #include "d012_net.hpp"
 #include "d012_rollback_delay.hpp"
 #include "d012_rollback_ring.hpp"
+#include "d012_stick_round.hpp"
 #include "d012_skill_pages_rules.hpp"
 #include "d012_stick_rest.hpp"
 #include "d012_summon_slot_rules.hpp"
@@ -2218,6 +2219,74 @@ void test_wrong_parts() {
     expect(wrong_parts(base, b) == (kWrongRightStick | kWrongMouse), "wrong parts: the right stick and the mouse");
 }
 
+// A moving left stick sent in fewer steps (host/d012_stick_round.hpp, netcode
+// review 4.3): every pair of bytes, with the game's and the walk's default dead
+// zones, must keep what the battle reads (the eight-way bits, walking or not,
+// the walk's direction within half a step, or a step just off a diagonal) and
+// come back unchanged when sent again.
+void test_stick_round() {
+    namespace sr = d012::stick_round;
+    namespace rest = d012::stick_rest;
+    constexpr float kWalk = 0.1f, kGame = 100.0f;
+    constexpr double kPi = 3.141592653589793;
+    for (const std::uint32_t steps : {32u, 64u, 128u}) {
+        const double half = kPi / static_cast<double>(steps);
+        bool bits_kept = true, walk_kept = true, near_angle = true, stable = true, fitted = true;
+        double worst = 0.0;
+        int walking = 0, past_half = 0;
+        std::set<std::pair<int, int>> sent;
+        for (int x = 0; x < 256; ++x) {
+            for (int y = 0; y < 256; ++y) {
+                const auto bx = static_cast<std::uint8_t>(x), by = static_cast<std::uint8_t>(y);
+                const sr::Left out = sr::round_left(bx, by, true, steps, kWalk, kGame);
+                bits_kept = bits_kept && sr::game_bit(out.x, kGame) == sr::game_bit(bx, kGame) &&
+                            sr::game_bit(out.y, kGame) == sr::game_bit(by, kGame);
+                const bool walks = !rest::walk_rests(bx, by, kWalk);
+                walk_kept = walk_kept && walks == !rest::walk_rests(out.x, out.y, kWalk);
+                if (!walks) continue;
+                fitted = fitted && sr::analog_point(bx, by, steps, kWalk, kGame).has_value();
+                double miss = std::fabs(sr::walk_angle(out.x, out.y) - sr::walk_angle(bx, by));
+                miss = std::min(miss, 2.0 * kPi - miss);
+                worst = std::max(worst, miss);
+                ++walking;
+                if (miss > half + 0.02) ++past_half;              // half a step and a byte's rounding
+                near_angle = near_angle && miss <= 2.0 * half + 0.02;
+                const sr::Left again = sr::round_left(out.x, out.y, true, steps, kWalk, kGame);
+                stable = stable && again.x == out.x && again.y == out.y;
+                sent.insert({out.x, out.y});
+            }
+        }
+        const std::string at = " (" + std::to_string(steps) + " directions)";
+        expect(bits_kept, "stick round: the game's eight-way bits kept" + at);
+        expect(walk_kept, "stick round: walking or not kept" + at);
+        expect(near_angle, "stick round: the walk's direction within a step, worst " +
+                               std::to_string(worst * 180.0 / kPi) + " degrees" + at);
+        expect(past_half * 50 <= walking, "stick round: at most 2% of walking sticks past half a step, " +
+                                               std::to_string(past_half) + " of " + std::to_string(walking) + at);
+        expect(stable, "stick round: a rounded stick sent again is unchanged" + at);
+        expect(fitted, "stick round: every walking stick has a fixed point" + at);
+        expect(sent.size() <= 3u * steps, "stick round: at most three points a direction, " +
+                                              std::to_string(sent.size()) + " in all" + at);
+    }
+    // Eight-way walkers: nine points, by the bits.
+    std::set<std::pair<int, int>> eight;
+    bool eight_bits = true;
+    for (int x = 0; x < 256; ++x) {
+        for (int y = 0; y < 256; ++y) {
+            const auto bx = static_cast<std::uint8_t>(x), by = static_cast<std::uint8_t>(y);
+            const sr::Left out = sr::round_left(bx, by, false, 64u, kWalk, kGame);
+            eight.insert({out.x, out.y});
+            eight_bits = eight_bits && sr::game_bit(out.x, kGame) == sr::game_bit(bx, kGame) &&
+                         sr::game_bit(out.y, kGame) == sr::game_bit(by, kGame);
+        }
+    }
+    expect(eight.size() == 9u && eight_bits, "stick round: an eight-way walker sends nine points, its bits kept");
+    const sr::Left off = sr::round_left(0x9Au, 0x31u, true, 0u, kWalk, kGame);
+    expect(off.x == 0x9Au && off.y == 0x31u, "stick round: 0 directions sends the stick as it is");
+    const sr::Left centre = sr::round_left(0x80u, 0x80u, true, 64u, kWalk, kGame);
+    expect(centre.x == 0x80u && centre.y == 0x80u, "stick round: a stick at rest stays at rest");
+}
+
 // The input delay with rollback by connection and device
 // (host/d012_rollback_delay.hpp, netcode review 4.5), with the Steam Deck's and
 // a PC's measured times for a frame run again (11.3 and 4.2 ms, round 8).
@@ -3598,6 +3667,7 @@ int main(int argc, char **argv) {
     test_rollback_ring();
     test_rollback_delay();
     test_stick_rest();
+    test_stick_round();
     test_wrong_parts();
     test_stored_bytes();
 #if defined(D012_TESTS_GUEST_MEMORY)
