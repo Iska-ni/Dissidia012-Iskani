@@ -25,6 +25,8 @@
 #include "d012_version.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -241,37 +243,145 @@ std::span<const SettingPictures> setting_pictures() {
     return pictures;
 }
 
-// The menu's look (docs/port/menu.md): night blue and silver, a crystal-blue
-// bar on the focused row and the title's 012 in crimson; Cinzel for titles,
-// Barlow for text (port/CMakeLists.txt embeds them).
-const InterfaceTheme &menu_theme() {
-    static const InterfaceTheme theme{
-        .backdrop = 0x060916EEu,
-        .panel = 0x0D1430F2u,
-        .edge = 0xDFE4F038u,
-        .row_hover = 0x8FA6FF1Au,
-        .focus = 0x3A5EE8D9u,
-        .focus_end = 0x2B4AD214u,
-        .accent = 0x4A6CF0FFu,
-        .highlight = 0xD4404FFFu,
-        .heading = 0xEEF1F8FFu,
-        .section = 0x8FA6FFFFu,
-        .text = 0xE4E8F3FFu,
-        .text_dim = 0xA9B4D0FFu,
-        .text_faint = 0x7F8AA8FFu,
-        .text_disabled = 0x5D6680FFu,
-        .value = 0xC9D1E6FFu,
-        .danger = 0xE46A78FFu,
-        .good = 0x8FD19EFFu,
-        .track = 0xDFE4F029u,
-        .heading_font = {d012::kHeadingFont, d012::kHeadingFontSize},
-        .body_font = {d012::kBodyFont, d012::kBodyFontSize},
-        .caps_font = {d012::kCapsFont, d012::kCapsFontSize},
-        .title = "Dissidia",
-        .title_accent = "012",
-        .subtitle = "Duodecim Final Fantasy",
-    };
-    return theme;
+// The menu's looks (docs/port/menu.md), chosen on the System page (Menu
+// theme): Cinzel for titles and Barlow for text in every one
+// (port/CMakeLists.txt embeds them), and the colours below. The first is the
+// default.
+struct MenuColours {
+    const char *key;   // settings.ini: ui.menu_theme
+    const char *name;  // in the menu
+    std::uint32_t backdrop, panel, edge, row_hover, focus, focus_end, accent, highlight, heading, section, text,
+        text_dim, text_faint, text_disabled, value, danger, good, track;
+};
+
+constexpr MenuColours kMenuColours[] = {
+    // The Dissidia 012 logo: its letters' champagne pewter on the sepia ink round
+    // them, Chaos's slate for section names and the bar's far end, 012 in
+    // champagne.
+    {"d012", "Dissidia 012", 0x0D0B08EEu, 0x18150FF2u, 0xE8E2D438u, 0xE1D8BC1Au, 0x6D6957D9u, 0x505F6F50u, 0x8A8569FFu,
+     0xD4C8A7FFu, 0xF2F0EAFFu, 0xA0AFC0FFu, 0xE6E3DBFFu, 0xB3AEA2FFu, 0x868174FFu, 0x5B574DFFu, 0xD5D0C4FFu,
+     0xE4705EFFu, 0xA9C98AFFu, 0xE8E2D429u},
+    // The same as the logo is printed, on white: ink text, a pewter bar, slate
+    // switches, 012 in pewter bronze.
+    {"d012-white", "Dissidia 012 (white)", 0xF2F0EBE8u, 0xFAF9F5F5u, 0x1F160C2Eu, 0x1F160C10u, 0xC4BFA7E6u,
+     0xA9B4C260u, 0x60758BFFu, 0x847858FFu, 0x1A140CFFu, 0x6B7E91FFu, 0x241E16FFu, 0x4F493FFFu, 0x7A7468FFu,
+     0xA8A397FFu, 0x2F2920FFu, 0xB8392BFFu, 0x3D7A3AFFu, 0x1F160C33u},
+    // Dissidia's two gods. Chaos: obsidian and crimson, gold 012.
+    {"chaos", "Chaos", 0x0E0708EEu, 0x1C0E11F2u, 0xF0DCDC38u, 0xFF9A9A1Au, 0xA82236D9u, 0x8A1A2C14u, 0xE0485AFFu,
+     0xE2B65CFFu, 0xF7EFEAFFu, 0xE0948BFFu, 0xEDE3E0FFu, 0xC2ABA8FFu, 0x94807EFFu, 0x66585AFFu, 0xDCCDCAFFu,
+     0xF59A5CFFu, 0x8FD19EFFu, 0xF0DCDC29u},
+    // Cosmos: graphite and silver, crimson 012.
+    {"cosmos", "Cosmos", 0x0A0B0DEEu, 0x15171BF2u, 0xE6E8EC38u, 0xE6E8EC1Au, 0x737884D9u, 0x5E636E14u, 0x8C929EFFu,
+     0xD4404FFFu, 0xF7F8FAFFu, 0xB4BAC6FFu, 0xE6E8ECFFu, 0xAEB3BDFFu, 0x838894FFu, 0x5C606AFFu, 0xD2D6DDFFu,
+     0xE46A6AFFu, 0x8FD19EFFu, 0xE6E8EC29u},
+    // Cosmos on white: pearl and silver, dark text, crimson 012 and switches.
+    {"cosmos-white", "Cosmos (white)", 0xEEF0F3E8u, 0xF8F9FBF5u, 0x1A1D242Eu, 0x1A1D2410u, 0xBCC2CCE6u, 0xBCC2CC1Au,
+     0xC8454FFFu, 0xC42F3EFFu, 0x15171CFFu, 0x7C828EFFu, 0x23262DFFu, 0x4E535EFFu, 0x767B86FFu, 0xA3A8B2FFu,
+     0x30343CFFu, 0xC0392BFFu, 0x2E8B57FFu, 0x1A1D2433u},
+    // Final Fantasy I to XIII, each from its logo: the main colour for the bar,
+    // the accent and the base's tint, and a second colour from it for 012 and
+    // the tab line.
+    // I, the Warrior of Light: steel and ice blue.
+    {"ff1", "Final Fantasy I", 0x090E10EEu, 0x13191EF2u, 0xE4ECF138u, 0x8CCAF21Au, 0x396C8DD9u, 0x2F597314u,
+     0x3A88BAFFu, 0xA9D4F5FFu, 0xF3F7F9FFu, 0x88B3CFFFu, 0xE5EAEEFFu, 0xB2BFC7FFu, 0x8697A2FFu, 0x5A6972FFu,
+     0xCED8DEFFu, 0xE46A78FFu, 0x8FD19EFFu, 0xE4ECF129u},
+    // II, the Emperor: rose and magenta.
+    {"ff2", "Final Fantasy II", 0x11090DEEu, 0x1F1219F2u, 0xF1E4EB38u, 0xF28CC21Au, 0xBF2274D9u, 0x9D1C5F14u,
+     0xE93693FFu, 0xF2A7C3FFu, 0xF9F3F6FFu, 0xEC91C1FFu, 0xEEE5EAFFu, 0xC7B2BDFFu, 0xA28695FFu, 0x725A67FFu,
+     0xDECED7FFu, 0xE46A78FFu, 0x8FD19EFFu, 0xF1E4EB29u},
+    // III, the Onion Knight: cyan and teal.
+    {"ff3", "Final Fantasy III", 0x091011EEu, 0x121D1FF2u, 0xE4EFF138u, 0x8CE3F21Au, 0x127181D9u, 0x0F5D6A14u,
+     0x0D8EA4FFu, 0x7FE3C8FFu, 0xF3F8F9FFu, 0x26BED8FFu, 0xE5EDEEFFu, 0xB2C4C7FFu, 0x869EA2FFu, 0x5A6F72FFu,
+     0xCEDCDEFFu, 0xE46A78FFu, 0x8FD19EFFu, 0xE4EFF129u},
+    // IV, Golbez: indigo violet, a red flare.
+    {"ff4", "Final Fantasy IV", 0x0A0910EEu, 0x14121EF2u, 0xE7E4F138u, 0xA08CF21Au, 0x6A56BFD9u, 0x57479D14u,
+     0x8572D6FFu, 0xE0483EFFu, 0xF4F3F9FFu, 0xB1A6DDFFu, 0xE6E5EEFFu, 0xB6B2C7FFu, 0x8B86A2FFu, 0x5E5A72FFu,
+     0xD1CEDEFFu, 0xE46A78FFu, 0x8FD19EFFu, 0xE7E4F129u},
+    // V, the wind drake: orchid lilac.
+    {"ff5", "Final Fantasy V", 0x100910EEu, 0x1D121EF2u, 0xEFE4F138u, 0xE68CF21Au, 0x9C40A8D9u, 0x80348A14u,
+     0xBF55CEFFu, 0xF0B8E8FFu, 0xF8F3F9FFu, 0xD29BD9FFu, 0xEDE5EEFFu, 0xC5B2C7FFu, 0x9F86A2FFu, 0x6F5A72FFu,
+     0xDCCEDEFFu, 0xE46A78FFu, 0x8FD19EFFu, 0xEFE4F129u},
+    // VI, Terra and her Magitek armour: blood red on black.
+    {"ff6", "Final Fantasy VI", 0x110909EEu, 0x1F1212F2u, 0xF1E4E538u, 0xF28C931Au, 0xC91D29D9u, 0xA5182114u,
+     0xEF3B48FFu, 0xFF5A50FFu, 0xF9F3F3FFu, 0xEC969CFFu, 0xEEE5E5FFu, 0xC7B2B4FFu, 0xA28688FFu, 0x725A5BFFu,
+     0xDECECFFFu, 0xF59A5CFFu, 0x8FD19EFFu, 0xF1E4E529u},
+    // VII, Meteor: deep green, a pale blue glow.
+    {"ff7", "Final Fantasy VII", 0x09110DEEu, 0x121F19F2u, 0xE4F1EB38u, 0x8CF2C61Au, 0x11764AD9u, 0x0E613D14u,
+     0x0C9459FFu, 0xA8CCF2FFu, 0xF3F9F6FFu, 0x23C57FFFu, 0xE5EEEAFFu, 0xB2C7BEFFu, 0x86A296FFu, 0x5A7268FFu,
+     0xCEDED7FFu, 0xE46A78FFu, 0xB5E07AFFu, 0xE4F1EB29u},
+    // VIII, Squall and Rinoa: red into orange, yellow.
+    {"ff8", "Final Fantasy VIII", 0x110A09EEu, 0x1F1312F2u, 0xF1E6E438u, 0xF2988C1Au, 0xC22E1CD9u, 0x96451550u,
+     0xEE402AFFu, 0xF8DC2AFFu, 0xF9F4F3FFu, 0xEB988DFFu, 0xEEE6E5FFu, 0xC7B4B2FFu, 0xA28986FFu, 0x725D5AFFu,
+     0xDED0CEFFu, 0xF59A5CFFu, 0x8FD19EFFu, 0xF1E6E429u},
+    // IX, the crystal: bronze and pale gold.
+    {"ff9", "Final Fantasy IX", 0x110E09EEu, 0x1F1A12F2u, 0xF1ECE438u, 0xF2CD8C1Au, 0x81622BD9u, 0x6A502314u,
+     0xA6792AFFu, 0xF6E4A0FFu, 0xF9F7F3FFu, 0xCDA868FFu, 0xEEEBE5FFu, 0xC7C0B2FFu, 0xA29886FFu, 0x72695AFFu,
+     0xDED8CEFFu, 0xE46A78FFu, 0x8FD19EFFu, 0xF1ECE429u},
+    // X, Yuna and Sin: blue into violet, gold.
+    {"ff10", "Final Fantasy X", 0x090C11EEu, 0x12171FF2u, 0xE4E9F138u, 0x8CB5F21Au, 0x2E65BAD9u, 0x7933CC70u,
+     0x4380DEFFu, 0xEED131FFu, 0xF3F5F9FFu, 0x8EAFE3FFu, 0xE5E8EEFFu, 0xB2BAC7FFu, 0x8691A2FFu, 0x5A6372FFu,
+     0xCED4DEFFu, 0xE46A78FFu, 0x8FD19EFFu, 0xE4E9F129u},
+    // XI, the adventurers: steel teal and seafoam.
+    {"ff11", "Final Fantasy XI", 0x090F10EEu, 0x121C1EF2u, 0xE4EFF138u, 0x8CE0F21Au, 0x2F6F7DD9u, 0x275B6614u,
+     0x2F8CA0FFu, 0xB3E2DDFFu, 0xF3F8F9FFu, 0x6FB8C8FFu, 0xE5ECEEFFu, 0xB2C4C7FFu, 0x869DA2FFu, 0x5A6E72FFu,
+     0xCEDBDEFFu, 0xE46A78FFu, 0x8FD19EFFu, 0xE4EFF129u},
+    // XII, the Judge at dusk: coral over slate, peach.
+    {"ff12", "Final Fantasy XII", 0x090C11EEu, 0x12171FF2u, 0xE4EAF138u, 0xF2A58C1Au, 0xAE4625D9u, 0x8E3A1E14u,
+     0xE05225FFu, 0xFAC49EFFu, 0xF3F6F9FFu, 0xE59C84FFu, 0xE5E9EEFFu, 0xB2BBC7FFu, 0x8692A2FFu, 0x5A6472FFu,
+     0xCED5DEFFu, 0xF07A9AFFu, 0x8FD19EFFu, 0xE4EAF129u},
+    // XIII, Lightning: aqua mint, rose.
+    {"ff13", "Final Fantasy XIII", 0x091110EEu, 0x121F1EF2u, 0xE4F1F038u, 0x8CF2EC1Au, 0x1D726DD9u, 0x175E5914u,
+     0x199088FFu, 0xF0A6C8FFu, 0xF3F9F9FFu, 0x30C1B7FFu, 0xE5EEEDFFu, 0xB2C7C6FFu, 0x86A2A0FFu, 0x5A7271FFu,
+     0xCEDEDDFFu, 0xE46A78FFu, 0xB5E07AFFu, 0xE4F1F029u},
+};
+
+constexpr std::size_t kMenuThemeCount = std::size(kMenuColours);
+
+const std::array<InterfaceTheme, kMenuThemeCount> &menu_themes() {
+    static const auto themes = [] {
+        std::array<InterfaceTheme, kMenuThemeCount> out{};
+        for (std::size_t i = 0; i < kMenuThemeCount; ++i) {
+            const MenuColours &c = kMenuColours[i];
+            out[i] = InterfaceTheme{
+                .backdrop = c.backdrop,
+                .panel = c.panel,
+                .edge = c.edge,
+                .row_hover = c.row_hover,
+                .focus = c.focus,
+                .focus_end = c.focus_end,
+                .accent = c.accent,
+                .highlight = c.highlight,
+                .heading = c.heading,
+                .section = c.section,
+                .text = c.text,
+                .text_dim = c.text_dim,
+                .text_faint = c.text_faint,
+                .text_disabled = c.text_disabled,
+                .value = c.value,
+                .danger = c.danger,
+                .good = c.good,
+                .track = c.track,
+                .heading_font = {d012::kHeadingFont, d012::kHeadingFontSize},
+                .body_font = {d012::kBodyFont, d012::kBodyFontSize},
+                .caps_font = {d012::kCapsFont, d012::kCapsFontSize},
+                .title = "Dissidia",
+                .title_accent = "012",
+                .subtitle = "Duodecim Final Fantasy",
+            };
+        }
+        return out;
+    }();
+    return themes;
+}
+
+const std::array<ThemeChoice, kMenuThemeCount> &menu_theme_choices() {
+    static const auto choices = [] {
+        std::array<ThemeChoice, kMenuThemeCount> out{};
+        for (std::size_t i = 0; i < kMenuThemeCount; ++i)
+            out[i] = ThemeChoice{kMenuColours[i].key, kMenuColours[i].name, &menu_themes()[i]};
+        return out;
+    }();
+    return choices;
 }
 
 } // namespace
@@ -388,10 +498,11 @@ const GameProfile &game() {
 
         .cheats = d012::builtin_cheats(),
 
-        // The menu: its look, and what it says this game does with the
-        // right stick, the mouse and L2 and R2 (d012_camera.cpp,
+        // The menu: its looks (the first the default), and what it says this
+        // game does with the right stick, the mouse and L2 and R2 (d012_camera.cpp,
         // d012_bgm_playlist.cpp), and which of its text the font changes.
-        .theme = &menu_theme(),
+        .theme = &menu_themes().front(),
+        .themes = menu_theme_choices(),
         .right_stick_camera = "the stick turns the camera in battle and on the world map, and up or down moves it "
                               "closer or further. A full push turns it as fast as the game's own camera speed "
                               "option; R3 recentres it in battle.",

@@ -16,10 +16,10 @@ class HleRegistrar;
 namespace d012::disc_mod {
 
 // The patched disc this start plays (the profile's patched_disc): the image
-// chosen on the System page while its switch is on; empty for the game's own.
+// chosen on the Disc mods page while its switch is on; empty for the game's own.
 [[nodiscard]] std::filesystem::path disc_for_this_start();
 
-// Adds the System page's rows. Once.
+// Adds the Disc mods page to the settings. Once.
 void install(portablekit::HleRegistrar &hle);
 
 } // namespace d012::disc_mod

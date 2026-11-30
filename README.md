@@ -90,7 +90,7 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
 - **A mod folder** for content that adds to the game and never replaces it; the first kind is battle music in MP3,
   Ogg Vorbis, Opus, FLAC, WAV, or BRSTM/BCSTM/BFSTM with their own loops ([format](docs/port/mod-folder.md)).
 - **Disc mods (very early access)**: play a mod made for the PSP disc, such as Emendatus, from its `.xdelta` patch
-  (menu's System page, **Disc mod**). Added because players asked for Emendatus. Expect bugs; see
+  (the menu's **Disc mods** page). Added because players asked for Emendatus. Expect bugs; see
   [the guide](docs/port/disc-mods.md#for-the-player). For full Emendatus support, use
   [LiinkPK's Dissidia 012 recomp](https://github.com/LiinkPK/Dissidia012-PC), the project Emendatus officially
   supports.
