@@ -174,6 +174,15 @@ void set_redo_cost(double ms, std::uint32_t frames);
 // the stick as it is. Both copies use the leading copy's, sent as the battle
 // links.
 [[nodiscard]] std::uint32_t stick_steps();
+// The open battle's report to the server (d012_battle_report.hpp; netcode
+// review 4.1), as it ends: only for a battle through the public server (Play
+// online), and only when this copy's player turned on "Send diagnostic network
+// battle logs to the server" (online.battle_reports, D012_NET_BATTLE_REPORTS;
+// off by default). One line: the battle's tag, this copy's side, path,
+// platform and version, the delay, rollback and the link's totals, then
+// `battle_part` (the battle code's own figures). No address, nickname or
+// input.
+void report(const std::string &battle_part);
 // Rollback's exchange: both pads for `frame` without waiting for the other's,
 // guessed (`guessed`) when it has not come. A frame run again (`rerun`) keeps
 // the input this copy sent for it, sends nothing and never waits.

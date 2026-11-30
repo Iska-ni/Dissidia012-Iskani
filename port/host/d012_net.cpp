@@ -91,9 +91,12 @@
 #include "d012_net.hpp"
 
 #include "d012_battle_relay.hpp"
+#include "d012_battle_report.hpp"
 #include "d012_frame_balance.hpp"
 #include "d012_rollback_delay.hpp"
 #include "d012_stick_round.hpp"
+#include "d012_source_hash.hpp"
+#include "d012_version.hpp"
 #include "d012_where.hpp"
 
 #include "adhoc/session.hpp"
@@ -414,6 +417,14 @@ struct Link {
     std::uint64_t waits = 0;
     Clock::duration waited{};
     Clock::duration longest{};
+    // The battle's totals, for its report to the server (4.1): each 30-second
+    // report's figures are added as they are reset (with_window).
+    struct Totals {
+        std::uint64_t trips = 0, trip_total = 0, waits = 0, guesses = 0, wrong = 0;
+        std::uint32_t trip_least = kNoTime, trip_most = 0;
+        std::uint64_t wrong_parts[4] = {};
+        Clock::duration waited{}, longest{};
+    } totals;
 };
 
 // The link from start-up (D012_NET): every pad read from boot.
@@ -1563,6 +1574,22 @@ void hold_frames(Link &l) {
     l.held += hold;
 }
 
+// The battle's totals so far: those of the reports made, and what came since.
+Link::Totals with_window(const Link &l) {
+    Link::Totals t = l.totals;
+    t.trips += l.trips;
+    t.trip_total += l.trip_total;
+    t.trip_least = std::min(t.trip_least, l.trip_least);
+    t.trip_most = std::max(t.trip_most, l.trip_most);
+    t.waits += l.waits;
+    t.waited += l.waited;
+    t.longest = std::max(t.longest, l.longest);
+    t.guesses += l.guesses;
+    t.wrong += l.wrong.frames;
+    for (int i = 0; i < 4; ++i) t.wrong_parts[i] += l.wrong.parts[i];
+    return t;
+}
+
 // The link's report, every kReportEvery frames.
 void report_frames(Link &l, std::uint64_t frame) {
     if (l.report_from == 0u && frame == 0u) l.report_began = Clock::now();
@@ -1594,6 +1621,7 @@ void report_frames(Link &l, std::uint64_t frame) {
                   << l.wrong.parts[0] << ", left stick " << l.wrong.parts[1] << ", right stick " << l.wrong.parts[2]
                   << ", mouse " << l.wrong.parts[3] << ")";
     std::cout << std::endl;
+    l.totals = with_window(l);
     l.guesses = 0u;
     l.wrong = {};
     l.trips = 0u;
@@ -1843,6 +1871,9 @@ std::string failure;   // why the last open() failed, for the player
 std::string path;      // the way the last battle linked went
 // The battle's rollback window (rollback_frames()), fixed as it opens.
 std::uint32_t rollback = 0u;
+// Whether the open battle came through the public server (Play online): the
+// one place its report may go (report()).
+bool through_server = false;
 // Through the public server (Play online), rollback by default: its window,
 // the one the Deck's tests used (communication-mode.md, section 19.6;
 // online-matchmaking.md, section 14).
@@ -2152,7 +2183,8 @@ bool open(int player, std::uint32_t tag) {
     l.unit = "frame";
     l.tag = tag & kTagMask;
     // Before the link: the leading copy's automatic delay counts the window.
-    rollback = rollback_for(text.empty() && portablekit::adhoc_online() && !portablekit::adhoc_hosting());
+    through_server = text.empty() && portablekit::adhoc_online() && !portablekit::adhoc_hosting();
+    rollback = rollback_for(through_server);
     if (rollback != 0u) std::cout << "[battle-net] rollback: up to " << rollback << " frames ahead" << std::endl;
     if (!connect(l, listen, address, where, 30u, text.empty())) {
         if (l.refused) {
@@ -2213,6 +2245,57 @@ Pads exchange(std::uint64_t frame, const input::Pad &mine) {
 }
 
 std::uint32_t rollback_frames() { return rollback; }
+
+// Whether this copy's player sends battle reports (the Network page's "Send
+// diagnostic network battle logs to the server"; off by default).
+bool reports_on() {
+    const std::string text = setting("D012_NET_BATTLE_REPORTS", "online.battle_reports");
+    return text == "1" || text == "true" || text == "on" || text == "yes";
+}
+
+// The platform, as the report names it.
+const char *platform() {
+#if defined(__ANDROID__)
+    return "android";
+#elif defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#else
+    const char *deck = std::getenv("SteamDeck");  // Steam sets it on a Steam Deck
+    return deck != nullptr && std::string(deck) == "1" ? "steamdeck" : "linux";
+#endif
+}
+
+void report(const std::string &battle_part) {
+    Link &l = battle_link();
+    if (!l.active || !l.relay || !through_server || !reports_on()) return;
+    const Link::Totals t = with_window(l);
+    const auto ms = [](Clock::duration d) {
+        return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
+    };
+    char redo[16];
+    std::snprintf(redo, sizeof redo, "%.1f", my_redo().ms);
+    std::string line = "v=1 battle=" + std::to_string(l.tag) + " side=" + (l.player1 ? "lead" : "join") +
+                       " path=" + (l.on_direct ? "direct" : "relay") + " os=" + platform() + " ver=" + d012::kVersion +
+                       " build=" + std::string(d012::source_hash()).substr(0u, 8u) + " delay=" + std::to_string(l.delay) +
+                       " window=" + std::to_string(rollback) + " stick=" + std::to_string(stick_steps()) +
+                       " redo_each=" + redo;
+    if (t.trips != 0u)
+        line += " rt=" + std::to_string(t.trip_total / t.trips) + "/" + std::to_string(t.trip_least) + "/" +
+                std::to_string(t.trip_most);
+    line += " waits=" + std::to_string(t.waits) + " waited_ms=" + ms(t.waited) + " longest_wait_ms=" + ms(t.longest) +
+            " guessed=" + std::to_string(t.guesses) + " wrong=" + std::to_string(t.wrong) + " wrong_parts=" +
+            std::to_string(t.wrong_parts[0]) + "," + std::to_string(t.wrong_parts[1]) + "," +
+            std::to_string(t.wrong_parts[2]) + "," + std::to_string(t.wrong_parts[3]) +
+            " end=" + (l.lost ? "lost" : l.left ? "they_left" : "ended");
+    if (!battle_part.empty()) line += " " + battle_part;
+    const std::string packet = battle_report::packet(line);
+    const std::vector<std::uint8_t> out(packet.begin(), packet.end());
+    // Said twice, since a datagram may be lost; the server takes it once.
+    for (int i = 0; i < 2; ++i) send_to(l, *l.relay, out);
+    std::cout << "[battle-net] sent the server this battle's report: " << line << std::endl;
+}
 
 std::uint32_t stick_steps() {
     const Link &l = battle_link();
