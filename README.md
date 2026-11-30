@@ -512,7 +512,7 @@ Open the menu (Esc, or L3 + R3 on a controller) and go to **Cheats**:
   summonstone with 10 uses, and 10 Skills in Story Mode instead of 5.
 - **Battle:** Infinite HP, Max HP 999,999, Bravery 9,999, Infinite EX, Infinite Assist and Level 100 for you;
   Bravery 0, Max HP 100, No EX and No Assist for the opponent, and Defeat with Select. **Jecht timing** shows when
-  to press for Jecht Rush's strong hits.
+  to press for Jecht Rush's strong hits, and for an HP attack after two of them.
 - **Use cheats** at the top turns them all off at once.
 - **Online, cheats pause:** in Communication Mode none run. The ones you had on come back on when you leave.
 
@@ -530,6 +530,11 @@ punch. After you press, a second line says how early or late you were. A punch h
 out, except in EX Mode, and the line says when one missed. A timer after the time to aim for counts up through
 each punch: yellow while a press would be too early, green when it would be on time, red when it would be too late.
 When you press, it stops at your press.
+
+After two strong hits, the last hit can go straight into an HP attack. During that hit, the line says when to press
+HP: 700-833 ms into the plain finisher, 933-1100 ms into the one with the stick up, and 567-733 ms into the
+downward one in the air. Its timer works like the Bravery one. Only your first HP press counts, so pressing too
+early loses the HP attack.
 
 **PPSSPP cheat files** work too. Put the file in a `Cheats` folder in your memory stick folder's `PSP` folder,
 named after your disc: `data\ms0\PSP\Cheats\ULUS10566.ini` in the install folder (`data/ms0/PSP/Cheats/` on Linux;

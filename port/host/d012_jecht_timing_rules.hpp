@@ -1,8 +1,9 @@
 #pragma once
 
 // Jecht timing's rules: when a press during a hit gives the strong follow-up,
-// how a press compares with that window, and a charge's level. No game
-// memory, so tested alone (d012_tests). MIT licence; see port/README.md.
+// when Square links an HP attack after two strong hits, and how a press
+// compares with those windows. No game memory, so tested alone (d012_tests).
+// MIT licence; see port/README.md.
 // The facts are in docs/port/jecht-timing.md.
 //
 // How the game picks a follow-up: for a press, main 0x08848160 goes through
@@ -168,6 +169,54 @@ struct Judgement {
 [[nodiscard]] inline float live_frame(float frame, float step, float since_read, bool moving) {
     if (!moving) return frame + 2.0f * step;
     return frame + 1.5f * step + step * std::clamp(since_read, 0.0f, 1.0f);
+}
+
+// --- Square: the HP link after two strong hits ---
+//
+// Square is not a follow-up: Jecht's `comb` has no HP attack after a Rush
+// stage. His strong finishers (`HIGH`, `HIGH_UP`, `AIR_HIGH_DOWN`, the hit
+// after two strong ones) have a short window right after a blow in which
+// Square starts an HP attack at once: ranged event 0x37 in their event track
+// (main 0x0882B7B4 sets motion +0x65 |= 1). Measured: a press checked in
+// [start, end) links, one before or after does not, and a press before the
+// window spends the link (a later one in it does nothing).
+
+// One ranged event of a motion's event track (objx kind 8) as the game keeps
+// it: frames [start, end), end 0xFFFF to the motion's end; its type; its
+// conditions (0: any); its first four arguments.
+struct RangedEvent {
+    std::uint16_t start = 0;
+    std::uint16_t end = 0xFFFFu;
+    std::uint8_t type = 0;
+    std::uint8_t variant = 0, mode = 0, form = 0, costume = 0;
+    std::uint32_t args[4] = {};
+};
+
+inline constexpr std::uint8_t kHpLink = 0x37u;
+
+// The frames in which Square starts an HP attack during a motion of this
+// variant: the earliest HP link window. Events that ask for a mode, form or
+// costume are left out (none of Jecht's does). nullopt: none.
+[[nodiscard]] inline std::optional<Window> square_window(std::span<const RangedEvent> events, std::uint8_t variant) {
+    std::optional<Window> best;
+    for (const RangedEvent &e : events) {
+        if (e.type != kHpLink) continue;
+        if (e.variant != 0u && e.variant != variant) continue;
+        if (e.mode != 0u || e.form != 0u || e.costume != 0u) continue;
+        const Window w{static_cast<float>(e.start),
+                       e.end == 0xFFFFu ? std::numeric_limits<float>::infinity() : static_cast<float>(e.end)};
+        if (!best || w.begin < best->begin) best = w;
+    }
+    return best;
+}
+
+// Whether the line shows Square's aim rather than Circle's: once a press now
+// would be checked (at `checked`) past Circle's strong window, or when the hit
+// has none (Jecht's finishers have none).
+[[nodiscard]] inline bool square_turn(const std::optional<Window> &circle, const std::optional<Window> &square,
+                                      float checked) {
+    if (!square) return false;
+    return !circle || checked >= circle->end;
 }
 
 } // namespace d012::jecht_timing::rules

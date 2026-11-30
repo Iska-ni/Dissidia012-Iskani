@@ -1,7 +1,7 @@
 # Jecht timing
 
 > 27 and 28 November 2026. Built: one switch, the times and a live counter in the battle's top-left lines, tried by
-> the owner on the Steam Deck. USA disc,
+> the owner on the Steam Deck. 29 November: Square's time in the finisher after two strong hits, the HP link. USA disc,
 > `obj/p_ten200.objx` and `battle.bin` (inside `general_archive/main/main.bin`) read from the game image; the game's
 > code read in the battle overlay and main; trials in the port (`D012_TRACE_JECHT=1`, [Checked in the
 > game](#checked-in-the-game)).
@@ -52,10 +52,12 @@ winds up (motion 10000 on the ground, 10010 in the air); the charge state at `ch
 from 16 frames (267 ms), the second; from 32 frames (533 ms), the third. The wind-up flashes at 16 (effect 23) and 32
 (effect 87). Holding longer keeps the wind-up going. The strong hits (`MIDDLE`, `HIGH`) have no wind-up.
 
-**The up and down versions are the game's choice (I).** `LAND_MIDDLE_UP_`, `LAND_HIGH_UP` and `AIR_HIGH_DOWN` need a
+**The up and down versions follow the stick (T).** `LAND_MIDDLE_UP_`, `LAND_HIGH_UP` and `AIR_HIGH_DOWN` need a
 selector bit (`plya` flags `0x200000`, `0x400000` against selector `+0x78`), and they share their plain version's
-window. With the stick left alone, a strong finisher came out as `LAND_HIGH_UP` once, against a Lightning that was
-probably in the air, and as `LAND_HIGH` against one standing. The cheat names the window, not the version.
+window. With the stick held up at the press, the finisher came out as `LAND_HIGH_UP` (29 November), and the guide a
+player linked names each combo by the stick at each strong press (neutral, up, down). With the stick left alone, a
+strong finisher came out as `LAND_HIGH_UP` once, against a Lightning that was probably in the air (I: the game may
+choose by height too), and as `LAND_HIGH` against one standing. The cheat names the window, not the version.
 
 ### The strong windows
 
@@ -73,6 +75,61 @@ press at the frame its update reaches, so a 6-frame window is 3 updates, 100 ms.
 | A weak hit's wind-up, held | 16 / 32 | 267 / 533 | the punch's second / third strength | T: held 1 to 7 updates, first; 8 to 15, second; 16 or more, third |
 
 The table is what the cheat works out from the game's data (below); it is here to check it against.
+
+### Square after two strong hits: the HP link
+
+> 29 November 2026. A player asked for the timing of the HP link (Circle, Circle, Square) after the cheat came out,
+> with a guide video (Muggshotter, "DDFF - A brief guide on timing Jecht combos", 2020, an input display on screen).
+> The first write-up put it after a weak hit, at the weak hit's late cancel window; the owner corrected it the same
+> evening: it comes after two strong hits, and both must be strong. The guide agrees: every combo in it is a Rush,
+> two strong follow-ups named by the stick (neutral, up, down), then the HP. USA disc, the event tracks of
+> `obj/p_ten200.objx` (`tools/moveset.py decompile`); trials in the port, Player vs Player against an idle player 2
+> (`build/port/jecht/l_*`, `u*`, `h2`, `hplink.py`, on `tools/local/port/build-d012-jecht`; the test notes in
+> [Checked in the game](#checked-in-the-game) say why that build).
+
+**Square is not a follow-up (V).** Jecht's `comb` table has no HP attack after any Rush stage; its only HP entries
+(commands 992 and 993, Jecht Beam on the ground and in the air) start a combo.
+
+**The finishers have an HP link window (V, T).** Jecht's strong finishers, the hit after two strong ones, have ranged
+event `0x37` in their event tracks (main `0x0882B7B4`: motion `+0x65 |= 1`), right after a blow. A Square press
+checked in it starts an HP attack at once, in place of the rest of the hit. No other Rush hit has the event. (The code
+that reads the bit was not found; the window was measured to the frame, and in the trace the bit was set from frame
+42 of `LAND_HIGH`.)
+
+| During | Square at (frames) | (ms) | Measured |
+| --- | --- | --- | --- |
+| `LAND_HIGH` and `AIR_HIGH`, the neutral finisher (track 48) | **42–50** | **700–833** | T: a press checked at 40 nothing; at 42, 44, 46 and 48 the HP attack at once; at 50, 54 and 72 nothing |
+| `LAND_HIGH_UP`, the finisher with the stick up (track 49) | **56–66** | **933–1100** | T: checked at 60, the HP attack at once |
+| `AIR_HIGH_DOWN`, the downward finisher in the air (track 53) | **34–44** | **567–733** | I: from the data, not tried |
+| Every other Rush hit: the weak ones, `LAND_MIDDLE_2`, `MIDDLE_UP_`, `AIR_MIDDLE_2` | none | | T: during `LAND_MIDDLE_2`, Square every 3 updates from frame 30 to 146 ignored |
+
+Frames are the hit's own clock and the frame a press is checked at, as in the Circle table above. The window opens as
+a blow ends (`LAND_HIGH`'s second blow is at 36–42, `LAND_HIGH_UP`'s third at 50–74), which is where the guide says
+to press: as the finisher's last Bravery blow connects, or with the second blow of the downward one.
+
+**Press once: an early press spends the link (T).** Square checked at 34 in `LAND_HIGH`, or at 38 in `LAND_HIGH_UP`,
+and again in the window (44, 60): no HP attack, and Jecht finished the hit. An early Circle press is dropped and the
+player can press again; an early Square press here is not. A late one does nothing.
+
+**The HP attack is the one for where Jecht is (T).** `LAND_HIGH` is in the air (its `airborne` event, 0–146), so its
+link gave the air HP attack (Triumphant Grasp in the test save); `LAND_HIGH_UP` is on the ground until 94, so Jecht
+Blade. The guide says the timing is the same whatever the HP attack.
+
+**The weak hits' late cancel is something else (V, T).** A weak hit has a cancel window from frame 76 (air 100) to
+its end (event `0x1E`, main `0x0882AF34`, with `any` set: it lets any attack in), so a Square press there starts an
+HP attack at once too (trials `hp1` to `hp6`: checked at 74 nothing, at 76 and 80 an HP attack; landed or missed, in
+and out of EX Mode; an early press is dropped). It is a cancel late in the hit, more than a second in, not the link,
+and the cheat does not show it. The weak hits' second window (event `0x7A`: 36–48, air 56–66, only while the hit has
+not landed) lets only a new Rush in.
+
+**Where the cheat reads it (V).** The timing is not Circle's, so the cheat gives Square a time of its own, from the
+current motion's event track as the game keeps it: main `0x0882F30C` takes it from motion `+0x94` (the motion at
+`char+0x130`) and hands it to the event walker, main `0x08828E94`, which reads the ranged events' count at `+0x02` and
+the events from `+0x08`. An event is `{u16 start, u16 end, u8 type, u8 argument count, u8 variant, u8 mode, u8 form,
+u8 costume, 2 bytes}` and its arguments, 4 bytes each; an event whose variant is not 0 counts only for that variant of
+the motion (byte `+4` of the motion table entry at motion `+0x4C`). Square's window is the earliest `0x37` event; one
+that asks for a mode, form or costume is left out (none of Jecht's does). A disc mod that moves the windows shows its
+own.
 
 ## What the cheat does
 
@@ -96,15 +153,22 @@ y being the line's rule. The newest line comes in at the top, y 39, and pushes t
 when one goes, the rest move up. A line's text sits from x 12, its middle 8.5 above the rule. Positions are on the
 game's 480 x 272 picture (`portablekit::ui::game_picture()`), so they hold at every resolution and aspect ratio.
 
-**When.** While Jecht's motion clock moves and there is something to show: a hit with a strong window, or a press's
-verdict (for 1.5 s). The game's pause menu still reads the pad, so the lines hide when the clock has not
-moved for 150 ms: paused, loading, or a freeze such as a Bravery Break's; they come back when the fight moves.
+**When.** While Jecht's motion clock moves and there is something to show: a hit with a strong window or an HP link
+window, or a press's verdict (for 1.5 s). The game's pause menu still reads the pad, so the lines hide when the clock
+has not moved for 150 ms: paused, loading, or a freeze such as a Bravery Break's; they come back when the fight moves.
 
 **The lines.** One line, and a second for a press's verdict:
 
 - During a hit that can be followed: `Press [B] at 333-433 ms    287 ms`, the aim in green and the live counter
   after it (below). After a missed punch, outside EX Mode, from the window on: `Missed: no follow-up` ("Missed" in
   red).
+- During a finisher after two strong hits, Square's time (29 November, [Square after two strong
+  hits](#square-after-two-strong-hits-the-hp-link)): `Press [X] at 700-833 ms    634 ms`, the counter yellow, green
+  and red as Circle's. It stops at the first Square press, as that press decides (an early one spends the link). A
+  finisher has no Circle window, so this is its only line. Other hits have no Square line. (The rules would also turn
+  a hit's line from Circle's to Square's once Circle's window has gone by, for a motion with both; Jecht has none.)
+- After a Square press in a finisher, the same verdict line with Square's button first: `[X] 767 ms: on time` or
+  `[X] 567 ms: 133 ms early`. A Square press during another hit gets no verdict.
 - During a wind-up, nothing new: only the combo timing is needed (the owner, 28 November; a first version showed
   the hold marks, `Hold [B] 267 / 533 ms for a stronger punch`). The window line comes with the punch, on release.
 - After each press, for 1.5 s, a line under it: `367 ms: on time` in green, `233 ms: 100 ms early` in yellow or
@@ -113,7 +177,8 @@ moved for 150 ms: paused, loading, or a freeze such as a Bravery Break's; they c
 - The colours are the owner's (28 November): green on time, yellow early, red late.
 - The button is named as the game's prompts are drawn (Controls > Button prompts, `d012::current_button_prompts()`):
   the face button that sends Circle (B on an Xbox pad, A on a Nintendo pad), the first key bound to Circle on the
-  keyboard, and a circle drawn in the box in the PlayStation and PSP styles.
+  keyboard, and a circle drawn in the box in the PlayStation and PSP styles. Square likewise: X on an Xbox pad, Y on
+  a Nintendo pad, the first key bound to Square, a pink square in the PlayStation and PSP styles.
 
 **The live counter** after the aim (the owner's idea, 28 November; first the second level, "Times and cue"):
 `Press [B] at 333-433 ms    287 ms`. The counter counts up through the hit, yellow before the strong window, green
@@ -140,8 +205,8 @@ Following the 10 Skills and AP rows: a `BuiltinCheat` with no codes, and the por
 | Part | Where |
 | --- | --- |
 | The row, `jecht_timing` (a switch; `jecht_timing=1` in settings.ini's `cheats.builtin`), and `d012::jecht_timing_on()` | `port/host/d012_cheats.cpp/.hpp` |
-| Rules: the windows that follow an attack, which one a frame is in, a press's result. No game memory, so tested alone | `port/host/d012_jecht_timing_rules.hpp` |
-| Each battle update, on the game thread: the player's fighter (`*0x089D6A10 + 0x38`), its character (`**(char+0x5A4)` = 20), the current attack (`*(char+0x101C)`), the motion (`char+0x540`) and its frame (`char+0x1A8`), the charge state (`char+0xD40`), the hit (`char+0x380 & 0x1000`), EX Mode (`char+0x5B2 & 4`), the Bravery button (Circle, `0x2000`) as the game read it. Copied under a lock for the drawing | `port/host/d012_jecht_timing.cpp`, wrapping the game's pad read (`sceCtrlReadBufferPositive`, once per update), as the camera and the Discord status do; the trace already reads this way |
+| Rules: the windows that follow an attack, which one a frame is in, a press's result; Square's HP link window from a motion's ranged events, and when the line turns to it. No game memory, so tested alone | `port/host/d012_jecht_timing_rules.hpp` |
+| Each battle update, on the game thread: the player's fighter (`*0x089D6A10 + 0x38`), its character (`**(char+0x5A4)` = 20), the current attack (`*(char+0x101C)`), the motion (`char+0x540`) and its frame (`char+0x1A8`), the charge state (`char+0xD40`), the hit (`char+0x380 & 0x1000`), EX Mode (`char+0x5B2 & 4`), the Bravery button (Circle, `0x2000`) and the HP button (Square, `0x8000`) as the game read them; at each new motion, its event track (motion `+0x94`) and variant. Copied under a lock for the drawing | `port/host/d012_jecht_timing.cpp`, wrapping the game's pad read (`sceCtrlReadBufferPositive`, once per update), as the camera and the Discord status do; the trace already reads this way |
 | The guide lines and the bar | the same file, `portablekit::ui::add_game_overlay`, as the Skill page hint; the guide's line places read each update |
 | Tests: the rules against Jecht's table from the disc | `d012_tests` |
 | The section and the switches | `docs/port/cheats.md`, README rows |
@@ -225,9 +290,36 @@ the row on again.
 `d012_tests` all passed, with the rules on Jecht's table: the strong windows above, the winner at each frame the trials
 saw, disabled entries left out, the verdicts, and the live counter between reads and its colour.
 
+Square's line (29 November evening; branch `claude/jecht-square-hp` on main `bac35120`, build
+`tools/local/port/build-d012-jechtsq`, PortableKit `af75e93`; captures and contact sheets in `build/port/jecht/fin1` and
+`fin2`, by `sqshots.py`). The trace read `LAND_HIGH`'s track (motion 10006, 25 ranged events) as Square 42-50.
+
+| Moment | The lines |
+| --- | --- |
+| `LAND_HIGH` after two on-time Circle presses | `Press [X] at 700-833 ms`, the counter yellow: 433, 467, 634 ms; above it `667 ms: on time` from the second Circle |
+| A Square press checked at 46 | Triumphant Grasp at once; `[X] 767 ms: on time` in green |
+| A Square press checked at 34, another at 44 | `[X] 567 ms: 133 ms early` in yellow; the counter stopped at 567 ms; no HP attack, Jecht finished the hit |
+
+The first Square line (earlier on 29 November: `Press [X] from 1267 ms` after a weak hit, and `[X] No HP cancel after a
+strong hit`) showed the weak hits' late cancel; the owner corrected it, and this replaced it.
+
+Test notes: in this build (main `bac35120`, PortableKit `af75e93`), player 2's Lightning in Player vs Player acted
+on her own with an idle scripted second pad: before any input, the distance between the fighters went from 8.1 to
+1.4 (the older build kept 12.0), she hit Jecht and her Bravery rose, and the log had no `[versus] the opponent is
+player 2's`. ("COM" on her side of the HUD is her Commando paradigm, not a CPU mark.) The
+override of battle `0x08B2F2E4` (set AI mode, `d012_versus.cpp`) was not reached (`D012_TRACE_PARTY=1` logged no `set
+AI mode` line), while the older build `build-d012-jecht` (PortableKit `e36009b` and earlier port code, same corpus,
+save and route) still gave player 2 the opponent. So the trials ran on the older build and the captures on this one,
+retried until the CPU stayed off. That is a separate problem, not the cheat's. The live run (`build/port/jecht/live.py`)
+sends steps by hand into `D012_INPUT_LIVE` while the script drives the menus; its lines must end in LF only (a CR stays
+in the last button's name: "unknown button x"). The opponent's HP was kept up by a cheat file in the test data
+(`data-jecht-sq-pristine`, `data-jecht-hp-pristine`).
+
 Not checked: the lines at 144 fps and on other resolutions (it scales with the game's picture), a Bravery Break's
-freeze in the middle of a punch, `LAND_MIDDLE_UP_` and its window, what sets the up and down versions, a landed strong hit outside EX
-Mode (the windows are frames, the same either way), the European disc.
+freeze in the middle of a punch, `LAND_MIDDLE_UP_` and its window, a landed strong hit outside EX Mode (the windows
+are frames, the same either way), the European disc. Square's line: `AIR_HIGH`, `LAND_HIGH_UP` and `AIR_HIGH_DOWN` on
+screen (the rules and their tests have them; `LAND_HIGH_UP`'s window was tried in the game), a late press on screen, a
+keyboard and the PlayStation, PSP and Nintendo styles of its button, the Steam Deck.
 
 ## Later
 

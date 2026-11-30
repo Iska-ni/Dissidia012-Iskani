@@ -127,7 +127,7 @@ constexpr BuiltinCheat kCheats[] = {
     {"infinite_ex", kBattle, "Infinite EX", "Your EX gauge stays full.", kInfiniteEx},
     {"infinite_assist", kBattle, "Infinite Assist", "Your Assist gauge stays full.", kInfiniteAssist},
     {"jecht_timing", kBattle, "Jecht timing",
-     "Shows when to press Bravery for Jecht Rush's strong hits. The timer turns green when a press would be on time.",
+     "Shows when to press for Jecht Rush's strong hits and for an HP attack after two of them. The timer turns green when a press would be on time.",
      kJechtTiming},
     {"level_100", kBattle, "Level 100", "Raises the fighter you battle with to level 100. It stays at level 100 when the cheat is off.", kLevel100},
     {"enemy_bravery", kOpponent, "Bravery 0", "The opponent's Bravery stays at 0.", kEnemyBravery},
