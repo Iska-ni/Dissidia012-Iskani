@@ -149,15 +149,18 @@ the server and goes on.
 **Always through the server** (Network page, Online battles): every battle goes through the server, so the other
 player's game never learns your internet address. It may add a frame of input delay.
 
-**Rollback.** Through Play online, each game runs up to 7 frames ahead of the other player's input, guessing it,
-and corrects itself when the guess was wrong, so a slow moment on the connection does not stop the battle. In a
-hosted or joined session each frame waits for both players' input. `online.rollback` in `settings.ini` (in the data
-folder) changes it: `off`, or 1 to 12 frames.
+**Rollback** (Network page, Online battles): through Play online, each game runs up to 7 frames ahead of the other
+player's input, guessing it, and corrects itself when the guess was wrong, so a slow moment on the connection does
+not stop the battle. Correcting means running those frames again before the next one shows; a game learns how long
+that takes on its device from its battles. Off makes every frame wait for both players' input; when either player
+has it off, the battle waits, with the input delay the connection needs. In a hosted or joined session each frame
+always waits. `online.rollback` in `settings.ini` (in the data folder) also takes 1 to 12 frames.
 
 **Input delay** (Network page, Online battles): the frames between pressing a button and the fighter acting. When
-the two players' settings differ, the higher counts. **Auto**, the default, sets it from the connection as the battle
-starts: 2 frames up to a round trip of about 100 ms, more when it is longer, and less with rollback. A fixed number
-smooths a poor connection (higher) or responds sooner (lower).
+the two players' settings differ, the higher counts. **Auto**, the default, sets it as the battle starts. Without
+rollback it covers the connection: 2 frames up to a round trip of about 100 ms, more when it is longer. With rollback
+it is 1 frame, or more on a long connection when either device is slow to correct a guess: against a Steam Deck, 2
+frames at a 200 ms round trip. A fixed number smooths a poor connection (higher) or responds sooner (lower).
 
 ![The Network page's Ad hoc play and Online battles sections, with Input delay set to Auto and its help text below](../images/online-input-delay.png)
 

@@ -9,7 +9,10 @@
 //   direct, 0 the one HELLO came on), then ABOUT.
 // - ABOUT: this copy's camera settings (f32 dead zone, f32 sensitivity, u8
 //   inverts: 1 X, 2 Y), u8 count, then each must-match item's what and value
-//   (u8 length and bytes each; battle::must_match()).
+//   (u8 length and bytes each; battle::must_match()), then its rollback: u8
+//   window (0 off), u16 the time it takes to run a battle frame again in
+//   tenths of a ms and u32 the frames that was learned from (0: a guess;
+//   d012_rollback_delay.hpp).
 // - REFUSE (7), the listening copy's answer to a HELLO of another version or
 //   with other must-match values: u8 length and what differs, for the player.
 // - INPUT (3): u64 how many of the other copy's frames this copy holds (all
@@ -87,6 +90,7 @@
 
 #include "d012_battle_relay.hpp"
 #include "d012_frame_balance.hpp"
+#include "d012_rollback_delay.hpp"
 #include "d012_where.hpp"
 
 #include "adhoc/session.hpp"
@@ -161,7 +165,7 @@ constexpr std::uint8_t kHere = 8u;  // the leading copy, to the relay: "I am her
 constexpr std::uint8_t kWatch = 9u;
 constexpr std::uint8_t kStream = 10u;
 constexpr std::uint8_t kPunch = 14u;  // 12 and 13 are the relay's ASK and INTRO
-constexpr std::uint32_t kVersion = 9u;
+constexpr std::uint32_t kVersion = 10u;
 constexpr std::size_t kHead = 8u;
 constexpr std::size_t kInputHead = kHead + 52u;
 constexpr std::size_t kLocalSize = 16u;
@@ -304,6 +308,10 @@ struct Link {
     // its own in HELLO. The higher counts, auto as the connection needs.
     std::uint32_t fixed = 0;
     std::uint32_t their_fixed = 0;
+    // The other copy's rollback, from its ABOUT: its window (0 off) and how
+    // long it takes to run a frame again (d012_rollback_delay.hpp).
+    std::uint32_t their_window = 0;
+    rollback_delay::RedoCost their_redo;
     std::vector<std::uint32_t> probe_trips;
     std::uint32_t probe_median = 0;  // ms, once settle_delay has timed some
     bool lost = false;
@@ -441,6 +449,13 @@ battle::Camera &my_camera() {
     return camera;
 }
 
+// How long this copy takes to run a battle frame again (battle::set_redo_cost),
+// sent in ABOUT.
+rollback_delay::RedoCost &my_redo() {
+    static rollback_delay::RedoCost cost = rollback_delay::platform_guess();
+    return cost;
+}
+
 // The camera block's flags byte: 1 invert X, 2 invert Y, 4 the player's
 // fighter walks by the analog stick in battle.
 std::uint8_t camera_flags(const battle::Camera &camera) {
@@ -456,7 +471,9 @@ void take_camera_flags(battle::Camera &camera, std::uint8_t flags) {
 
 // After HELLO's version and WELCOME's answers: f32 dead zone, f32
 // sensitivity, u8 flags (1 invert X, 2 invert Y, 4 analog walk in battle),
-// u8 count, then each item's what and value, each a u8 length and its bytes.
+// u8 count, then each item's what and value, each a u8 length and its bytes,
+// then u8 the rollback window, u16 a frame run again in tenths of a ms, u32
+// the frames that was learned from.
 void put_about(std::vector<std::uint8_t> &out) {
     const battle::Camera &camera = my_camera();
     for (const float value : {camera.dead_zone, camera.sensitivity}) {
@@ -478,11 +495,18 @@ void put_about(std::vector<std::uint8_t> &out) {
         put_text(items[i].first);
         put_text(items[i].second);
     }
+    const rollback_delay::RedoCost &redo = my_redo();
+    out.push_back(static_cast<std::uint8_t>(std::min<std::uint32_t>(battle::rollback_frames(), 255u)));
+    out.resize(out.size() + 6u);
+    put16(out, out.size() - 6u, static_cast<std::uint16_t>(std::clamp(std::lround(redo.ms * 10.0), 1l, 65535l)));
+    put32(out, out.size() - 4u, redo.frames);
 }
 
 struct About {
     battle::Camera camera;
     std::vector<std::pair<std::string, std::string>> items;
+    std::uint32_t window = 0;  // rollback's
+    rollback_delay::RedoCost redo;
 };
 
 std::optional<About> take_about(const std::uint8_t *data, std::size_t size) {
@@ -512,6 +536,10 @@ std::optional<About> take_about(const std::uint8_t *data, std::size_t size) {
         if (!take_text(what) || !take_text(value)) return std::nullopt;
         about.items.emplace_back(std::move(what), std::move(value));
     }
+    if (at + 7u > size) return std::nullopt;
+    about.window = data[at];
+    about.redo.ms = get<std::uint16_t>(data + at + 1u) / 10.0;
+    about.redo.frames = get<std::uint32_t>(data + at + 3u);
     return about;
 }
 
@@ -1041,6 +1069,8 @@ void handle(Link &l, const std::uint8_t *data, std::size_t size, const sockaddr_
             l.heard = Clock::now();
             l.their_camera = about->camera;
             l.their_fixed = std::min<std::uint32_t>(get<std::uint32_t>(data + kHead + 4u), 30u);
+            l.their_window = about->window;
+            l.their_redo = about->redo;
         }
         // A HELLO comes through the relay until its copy is welcomed, whichever
         // path the battle takes.
@@ -1087,8 +1117,11 @@ void handle(Link &l, const std::uint8_t *data, std::size_t size, const sockaddr_
         l.epoch = get<std::uint64_t>(data + kHead + 8u);
         l.answers.assign(reinterpret_cast<const char *>(data + kHead + 17u), length);
         const bool go_direct = data[kHead + 17u + length] == 1u;
-        if (const std::optional<About> about = take_about(data + kHead + 18u + length, size - kHead - 18u - length))
+        if (const std::optional<About> about = take_about(data + kHead + 18u + length, size - kHead - 18u - length)) {
             l.their_camera = about->camera;
+            l.their_window = about->window;
+            l.their_redo = about->redo;
+        }
         if (go_direct && l.direct) {
             l.peer = *l.direct;
             l.on_direct = true;
@@ -1299,12 +1332,34 @@ void settle_delay(Link &l) {
         timed = ", for a round trip of " + std::to_string(median) + " ms (" + std::to_string(trips.size()) +
                 " timed, " + std::to_string(trips.front()) + " to " + std::to_string(trips.back()) + ")";
     }
-    // With rollback the frames a guess may cover come off the delay the
-    // connection needs, down to 1.
-    if (const std::uint32_t ahead = battle::rollback_frames(); ahead != 0u && l.name == std::string("battle-net"))
-        needed = std::max<std::uint32_t>(1u, needed > ahead ? needed - ahead : 1u);
+    // With rollback on both copies, the frames a guess may cover come off the
+    // delay the connection needs, down to 1: as many as the slower copy can
+    // run again at once in about 25 ms (d012_rollback_delay.hpp).
+    std::string covered;
+    if (const std::uint32_t ahead = battle::rollback_frames(); ahead != 0u && l.name == std::string("battle-net")) {
+        static const double budget = [] {
+            const char *text = std::getenv("D012_NET_REDO_BUDGET");
+            const double ms = text != nullptr ? std::strtod(text, nullptr) : 0.0;
+            return ms > 0.0 ? ms : rollback_delay::kRedoBudgetMs;
+        }();
+        const rollback_delay::RedoCost &mine = my_redo();
+        const rollback_delay::Choice choice =
+            rollback_delay::choose(needed, ahead, l.their_window, mine.ms, l.their_redo.ms, budget);
+        const auto redo_text = [](const rollback_delay::RedoCost &cost) {
+            char ms[16];
+            std::snprintf(ms, sizeof ms, "%.1f", cost.ms);
+            return std::string(ms) + " ms" +
+                   (cost.frames != 0u ? " (learned from " + std::to_string(cost.frames) + " frames)" : " (a guess)");
+        };
+        covered = l.their_window == 0u
+                      ? "; the other copy has rollback off, so the delay covers the whole trip"
+                      : "; rollback covers " + std::to_string(choice.covered) + " of " + std::to_string(needed) +
+                            " frames: a frame run again takes " + redo_text(mine) + " here, " +
+                            redo_text(l.their_redo) + " on the other copy";
+        needed = choice.delay;
+    }
     l.delay = std::max(l.fixed != 0u ? l.fixed : needed, l.their_fixed != 0u ? l.their_fixed : needed);
-    std::cout << "[" << l.name << "] input delay " << l.delay << " frames" << timed << settings << std::endl;
+    std::cout << "[" << l.name << "] input delay " << l.delay << " frames" << timed << settings << covered << std::endl;
 }
 
 // Opens `l` and waits up to D012_NET_WAIT seconds (else `wait_default`) for
@@ -1770,10 +1825,11 @@ std::uint32_t rollback = 0u;
 // online-matchmaking.md, section 14).
 constexpr std::uint32_t kServerRollback = 7u;
 
-// The window for a battle as it opens: the setting (read once), else
+// The window for a battle as it opens: the setting (read as each battle opens,
+// so the Network page's Rollback row counts from the next), else
 // kServerRollback through the public server and none otherwise.
 std::uint32_t rollback_for(bool through_public_server) {
-    static const std::string text = setting("D012_NET_ROLLBACK", "online.rollback");
+    const std::string text = setting("D012_NET_ROLLBACK", "online.rollback");
     if (text.empty() || text == "auto") return through_public_server ? kServerRollback : 0u;
     if (text == "off" || text == "0") return 0u;
     return static_cast<std::uint32_t>(std::clamp<unsigned long>(std::strtoul(text.c_str(), nullptr, 10), 1u, 12u));
@@ -2128,6 +2184,20 @@ Pads exchange(std::uint64_t frame, const input::Pad &mine) {
 }
 
 std::uint32_t rollback_frames() { return rollback; }
+
+void set_redo_cost(double ms, std::uint32_t frames) {
+    static const double test_ms = [] {
+        const char *text = std::getenv("D012_NET_REDO_MS");
+        const double value = text != nullptr ? std::strtod(text, nullptr) : 0.0;
+        if (value > 0.0) std::cout << "[battle-net] a frame run again counts as " << value << " ms (D012_NET_REDO_MS)" << std::endl;
+        return value;
+    }();
+    if (test_ms > 0.0) {
+        my_redo() = rollback_delay::RedoCost{test_ms, 0u};
+        return;
+    }
+    if (ms > 0.0 && std::isfinite(ms)) my_redo() = rollback_delay::RedoCost{ms, frames};
+}
 
 Pads exchange_ahead(std::uint64_t frame, const input::Pad &mine, bool rerun, bool &guessed) {
     Link &l = battle_link();

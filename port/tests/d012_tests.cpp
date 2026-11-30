@@ -29,6 +29,7 @@
 #include "d012_package_index.hpp"
 #include "d012_replay_track.hpp"
 #include "d012_net.hpp"
+#include "d012_rollback_delay.hpp"
 #include "d012_rollback_ring.hpp"
 #include "d012_skill_pages_rules.hpp"
 #include "d012_stick_rest.hpp"
@@ -2217,6 +2218,57 @@ void test_wrong_parts() {
     expect(wrong_parts(base, b) == (kWrongRightStick | kWrongMouse), "wrong parts: the right stick and the mouse");
 }
 
+// The input delay with rollback by connection and device
+// (host/d012_rollback_delay.hpp, netcode review 4.5), with the Steam Deck's and
+// a PC's measured times for a frame run again (11.3 and 4.2 ms, round 8).
+void test_rollback_delay() {
+    namespace rd = d012::rollback_delay;
+    const auto same_ms = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+
+    expect(rd::frames_within(11.3, 25.0) == 2u, "rollback delay: the Deck may run 2 frames again at once");
+    expect(rd::frames_within(4.2, 25.0) == 5u, "rollback delay: a PC may run 5");
+    expect(rd::frames_within(40.0, 25.0) == 1u, "rollback delay: a very slow device still 1");
+    expect(rd::frames_within(0.0, 25.0) == 64u, "rollback delay: no time known limits nothing");
+
+    // A connection that needs 4 frames without rollback (a round trip of
+    // about 200 ms), both windows 7.
+    rd::Choice c = rd::choose(4u, 7u, 7u, 4.2, 11.3);
+    expect(c.delay == 2u && c.covered == 2u, "rollback delay: PC against Deck at 200 ms: 2 frames of delay");
+    c = rd::choose(4u, 7u, 7u, 11.3, 4.2);
+    expect(c.delay == 2u && c.covered == 2u, "rollback delay: the same whichever copy leads");
+    c = rd::choose(4u, 7u, 7u, 4.2, 4.2);
+    expect(c.delay == 1u && c.covered == 3u, "rollback delay: two PCs at 200 ms: 1 frame, as before");
+    c = rd::choose(2u, 7u, 7u, 4.2, 11.3);
+    expect(c.delay == 1u && c.covered == 1u, "rollback delay: a short connection: 1 frame on any device");
+    c = rd::choose(10u, 7u, 7u, 1.0, 1.0);
+    expect(c.delay == 3u && c.covered == 7u, "rollback delay: a guess never covers more than the window");
+    c = rd::choose(10u, 7u, 4u, 1.0, 1.0);
+    expect(c.delay == 6u && c.covered == 4u, "rollback delay: nor more than the smaller window");
+    c = rd::choose(4u, 7u, 0u, 4.2, 4.2);
+    expect(c.delay == 4u && c.covered == 0u, "rollback delay: the other's rollback off: the whole trip");
+    c = rd::choose(4u, 0u, 7u, 4.2, 4.2);
+    expect(c.delay == 4u && c.covered == 0u, "rollback delay: this copy's rollback off: the whole trip");
+
+    // Learning a device's time.
+    const rd::RedoCost guess = rd::platform_guess();
+    expect(guess.frames == 0u && guess.ms > 0.0, "rollback delay: a platform's guess until a battle teaches");
+    expect(rd::learn(guess, 40.0, 4u).frames == 0u, "rollback delay: a battle with 4 frames run again teaches nothing");
+    rd::RedoCost learned = rd::learn(guess, 271.3, 24u);
+    expect(learned.frames == 24u && same_ms(learned.ms, 271.3 / 24.0), "rollback delay: the first battle replaces the guess");
+    learned = rd::learn(learned, 12.0 * 24.0, 24u);
+    expect(learned.frames == 48u && same_ms(learned.ms, (271.3 + 288.0) / 48.0), "rollback delay: battles weighted by frames");
+    rd::RedoCost old{10.0, 5000u};
+    old = rd::learn(old, 20.0 * 300.0, 300u);
+    expect(old.frames == 600u && same_ms(old.ms, 15.0), "rollback delay: older battles count for at most 300 frames");
+
+    // The data folder's file.
+    const std::optional<rd::RedoCost> back = rd::from_text(rd::to_text(rd::RedoCost{11.3, 24u}));
+    expect(back && back->frames == 24u && same_ms(back->ms, 11.3), "rollback delay: the file reads back");
+    expect(!rd::from_text("frames 0\nms_each 3\n"), "rollback delay: no frames, no time");
+    expect(!rd::from_text("frames 20\n"), "rollback delay: no time, nothing");
+    expect(!rd::from_text("garbage"), "rollback delay: another file, nothing");
+}
+
 // PortableKit's StoredBytes (audio/stored_bytes.hpp, netcode review 4.4): the
 // ATRAC decoder's streamed bytes in shared pieces. Random adds, drops, clears
 // and reads must match one contiguous buffer doing the same (the decoder's
@@ -3544,6 +3596,7 @@ int main(int argc, char **argv) {
     test_dlc_packs();
     test_frame_balance();
     test_rollback_ring();
+    test_rollback_delay();
     test_stick_rest();
     test_wrong_parts();
     test_stored_bytes();
