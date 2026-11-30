@@ -345,6 +345,10 @@ go in `data/mods`.
 the new release's setup and choose the same folder. Your saves, settings and mods stay, and the game's code is
 compiled again only when the new version needs it.
 
+**[RecompLauncher](https://recomplauncher.com/game/dissidia012-pc)** installs and updates this same AppImage for you
+on Linux and the Steam Deck: install the port there and pick your ISO. Its first start copies in the saves, settings
+and mods of a copy this setup installed in `~/Games/Dissidia012`, and leaves that copy as it is.
+
 **If it crashes or freezes,** please [open an issue](https://github.com/VCKing101/Dissidia012-pc/issues/new/choose)
 and attach `data/logs/D012Native.log` from the install folder (and `D012Native-previous.log`, the run before it). A
 crash writes where it happened at the end of the log.
