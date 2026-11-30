@@ -23,7 +23,8 @@ folder.
 For full Emendatus support, use [LiinkPK's Dissidia 012 recomp](https://github.com/LiinkPK/Dissidia012-PC), the
 project Emendatus officially supports.
 
-Menu (Esc, or L3 + R3), **System**, section **Disc mod**:
+Menu (Esc, or L3 + R3), Settings, the **Disc mods** page (L1 and R1 move between pages; it is between Cheats
+and System):
 
 - **Choose the mod…** opens a file browser over the game. Choose the mod's patch (`.xdelta`), as its makers hand it
   out: the port applies it to the game's disc it was set up with, in a few seconds, and keeps only the sectors it
@@ -56,7 +57,7 @@ descriptions, as the project has no LZMA library). It applies the patch window b
 compares each 2 KiB sector with the release's at the same place; only the differing ones are kept, all-zero ones as
 a mark. The layer file names the image it was prepared from (path and size). A disc image already patched is read
 and compared the same way (`disc_patch::prepare_image`), and gives the same layer. A patch or image that changes
-nothing is refused; the System page also refuses an image made from another region's disc, which would differ in
+nothing is refused; the Disc mods page also refuses an image made from another region's disc, which would differ in
 nearly every sector.
 
 `IsoImage` opens a layer file as the patched image: listed sectors from the layer, every other one from the
@@ -169,7 +170,7 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
     overlay's number at each load, and the two hooked units went to their variants and back by their own 4096
     addresses. PortableKit's framework tests pass, with the case in `test_unit_variants`.
 
-Port side (`port/host/d012_disc_mod.cpp`): the System page's rows, `settings.ini`'s `disc_mod.image` and
+Port side (`port/host/d012_disc_mod.cpp`): the Disc mods page's rows (on the System page until patch 0139), `settings.ini`'s `disc_mod.image` and
 `disc_mod.enabled`, and the profile's `patched_disc`. Also changed: `PACKAGE.BIN` is served up to its size on the
 disc, not only up to what its index names (`d012_voices.cpp`), since a mod keeps files of its own past the index;
 the decompiled-code harness lets a guest call run interpreted code (`d012_decomp_harness.cpp`), and recognises a

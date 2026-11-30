@@ -30,7 +30,8 @@ Back (or Esc) resumes the game. Start resumes it from either screen.
 
 ## The settings screen
 
-The six pages behind tabs, as before (L1/R1 or Q/W): Video, Audio, Controls, Network, Cheats, System. The rows are
+The pages behind tabs (L1/R1 or Q/W): Video, Audio, Controls, Network, Cheats, Disc mods, System. Disc mods is the
+port's own page (`ui::add_settings_page`, patch 0139; its rows were on the System page before). The rows are
 on the left half; Back returns to the pause screen. On the right half, a side panel shows the focused row's name,
 what it does, and for some settings a preview of what it does:
 
@@ -49,6 +50,7 @@ what it does, and for some settings a preview of what it does:
 | Font, Weight | The profile's sample line drawn as the game draws its text, and which of the game's text the font changes | the font |
 | Sharp text | A block of the game's own text, the last it drew: its PSP-sized letters enlarged by the Texture filter (Off), and the same glyphs drawn again from the font at the resolution's scale (On) | the glyphs Sharp text keeps (`fonts::text_sample`) |
 | Bloom | The world map at ×4, the same moment with Bloom off and on (`port/menu/bloom-*.png`) | pictures the profile gives (`GameProfile::setting_pictures`) |
+| Menu theme | No preview: the menu itself recolours as the value changes ([the look](#the-look)) | the setting |
 | Button prompts | Confirm, back and the top button in each style, the one in use marked | the setting |
 | Confirm button | Which face button confirms and which goes back, on the pad in use | the setting |
 
@@ -81,10 +83,49 @@ less than 50 text heights wide has no side panel; the description is then under 
 ## The look
 
 PortableKit's interface takes its colours, faces and title from `GameProfile::theme` (`InterfaceTheme`,
-`host/profile.hpp`); a game without one keeps PortableKit's brown and gold. Dissidia's (`d012_profile.cpp`) is the
-night blue and silver of the game's menus, a crystal-blue bar on the focused row with a diamond on its left edge, and
-the title's "012" and the open tab's line in crimson. The theme applies to every screen of the port's own (the setup,
-the file browser, the save screens), not only the menu.
+`host/profile.hpp`); a game without one keeps PortableKit's brown and gold. Since patch 0139 a profile can also offer
+several sets of colours (`GameProfile::themes`, each a `ThemeChoice`: a key, a name and a theme), which the player
+chooses between with **Menu theme**, on the System page in a Menu section of its own, after Quit game and before
+Saves. A change recolours every screen at once, so the menu is its own preview. The choice is saved as
+`ui.menu_theme` (the theme's key; empty means the first), and `D012_MENU_THEME=<key>` sets it for a run. The theme
+applies to every screen of the port's own (the setup, the file browser, the save screens), not only the menu.
+
+Dissidia's themes are `kMenuColours` in `d012_profile.cpp`. All of them share the faces below and the diamond on the
+left edge of the focused row's bar; they differ only in colour.
+
+| Theme | Key | Its colours |
+|---|---|---|
+| Dissidia 012 (the default) | `d012` | From the Dissidia 012 logo: its letters' champagne pewter on the sepia ink round them. The bar fades from pewter into Chaos's slate; section names in slate, 012 in champagne |
+| Dissidia 012 (white) | `d012-white` | The logo as printed, on white: ink text, a pewter bar, slate switches, 012 in pewter bronze |
+| Chaos | `chaos` | Obsidian and crimson, 012 in gold; Quit in orange, so it still stands apart |
+| Cosmos | `cosmos` | Graphite and silver, 012 in crimson |
+| Cosmos (white) | `cosmos-white` | Pearl white and silver, dark text, crimson switches and 012 |
+| Final Fantasy I to XIII | `ff1` to `ff13` | From each game's logo: its main colour for the bar, the switches and the dark base's tint, and a second colour from the same logo for 012 and the open tab's line |
+
+The logos' colours: the 012 logo's letters run from `#c0bca8` to `#e1dfcf` with `#1f160c` ink, Chaos (left) is
+slate `#8994a0` and Cosmos (right) pale silver `#dbdfe5`. The Final Fantasy logos were sampled from the Final Fantasy
+Wiki's logo files (`File:FFI_logo.png` and so on), leaving out their black lettering and white ground:
+
+| | Bar | 012 | From |
+|---|---|---|---|
+| I | steel blue | ice blue | the Warrior of Light |
+| II | magenta rose | pale pink | the Emperor |
+| III | cyan teal | mint | the Onion Knight |
+| IV | indigo violet | red | Golbez, and the logo's red flare |
+| V | orchid | pale lilac | the wind drake |
+| VI | blood red, near-black base | bright red | Terra and her Magitek armour |
+| VII | deep green | pale blue | Meteor and its glow |
+| VIII | red, fading into orange | yellow | Squall and Rinoa |
+| IX | bronze | pale gold | the crystal |
+| X | blue, fading into violet | gold | Yuna and Sin |
+| XI | steel teal | seafoam | the adventurers |
+| XII | coral over a slate base | peach | the Judge at dusk |
+| XIII | aqua mint | rose | Lightning |
+
+Each bar's lightness is set by its luminance, so white text reads on every one and the switch's white knob shows on
+every accent. Until patch 0139 (0.9.0 and before) the only look was night blue and silver with a crystal-blue bar;
+it was dropped because another recompilation's menu looks much the same. Final Fantasy I's steel blue is the nearest
+to it.
 
 The faces are compiled into the program (`port/CMakeLists.txt`, from `port/fonts/`), under the SIL Open Font
 License 1.1, whose texts the setups, the AppImage and the app ship with their licences:
@@ -133,6 +174,16 @@ gamepad, windows of 1920×1088 (×4) and 1440×816 (×3, about a Steam Deck's 80
   virtual pad); the Network page's Status card stays at the bottom from row to row, and the Address row names
   itself in the panel; the Resolution close-ups on the story menu (text left out) and on the world map (Lightning);
   the Sharp text preview with Sharp text on; the ×1 estimate measured against real ×1 and ×2 captures.
+- 30 November 2026, menu themes (patch 0139), the same build and window, test data `build/port/data-menutheme`
+  (a copy of `data-escmenu`), each capture looked at: every theme on the pause screen, Video, Controls (Stick dead
+  zone) and the Quit confirmation; a settings.ini without the key starts on Dissidia 012; Menu theme stepped right
+  twice and left three times (wrapping to Final Fantasy XIII), every screen recolouring the same frame; the choice
+  saved, and the next start opened in it; two frames after a press the whole screen is in the new theme, and the
+  next frame is the same. Then the row moved to the System page (`ui.menu_theme`): after a change the focus stays on
+  it (checked 2 and 15 frames after, and the next press down reaches Import save…); before `horizontal_press`
+  cancelled ImGui's own move, it left the rows and none showed it. The Disc mods tab sits between Cheats and System,
+  and the Video page ends at Local versus. `d012_tests` and PortableKit's 24 framework tests pass (ad hoc left out),
+  and `portablekit_host_check` builds.
 
 ## Not verified
 

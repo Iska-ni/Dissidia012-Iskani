@@ -16,7 +16,7 @@
 // settings.ini keeps the mod (disc_mod.image: the .pkdisc or the .iso) and the
 // switch (disc_mod.enabled, "1" or "0"). Both are read once, when the game
 // starts: the game's code is set up for one disc, so a change takes a restart,
-// which the System page offers. D012_PATCHED_DISC and D012_NO_PATCHED_DISC
+// which the Disc mods page offers. D012_PATCHED_DISC and D012_NO_PATCHED_DISC
 // (PortableKit) decide over settings.ini for a test run.
 // D012_TEST_DISC_PATCH=<patch> prepares that patch as the game starts, logs
 // the result and goes on: a test of the preparation without the menu.
@@ -248,7 +248,7 @@ bool preparation_frame(bool back) {
         ui::paragraph(name + ": " + error, ui::colors::kDanger);
     } else {
         ui::paragraph(name + " is ready: " + done);
-        ui::paragraph("Turn on Play the modded disc on the System page, then restart the game.");
+        ui::paragraph("Turn on Play the modded disc on the Disc mods page, then restart the game.");
     }
     ui::begin_footer();
     ui::hints({{ui::Control::Back, p.running ? "Cancel" : "Close"}});
@@ -313,7 +313,8 @@ bool picker_frame() {
 #endif
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
-void system_rows() {
+// The settings' Disc mods page, between Cheats and System.
+void page_rows() {
     namespace ui = portablekit::ui;
     State &s = state();
     std::filesystem::path image, playing;
@@ -412,7 +413,7 @@ void install(portablekit::HleRegistrar &) {
         std::cout << "[disc mod] online with the tag " << portablekit::adhoc_version_tag()
                   << ": only copies playing the same mod meet this one" << std::endl;
 #if defined(PORTABLEKIT_HAS_RENDERER)
-    portablekit::ui::add_system_rows(&system_rows);
+    portablekit::ui::add_settings_page("Disc mods", &page_rows);
 #endif
 }
 

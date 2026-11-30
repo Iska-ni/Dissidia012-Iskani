@@ -241,6 +241,14 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   the install screens' own way back, mode 4), and an install already on the memory stick is not used. With one in
   place, New Game's opening movie ended on a white screen (`D012_DATA_INSTALL=1` for the game's own).
 
+## Menu themes (30 November 2026)
+
+- [The menu's look](menu.md#the-look): System > Menu theme chooses the colours of every screen of the port's own,
+  and a change shows at once (patch 0139). Dissidia 012 from its logo is the default (pewter on sepia ink, Chaos's
+  slate); there are also Dissidia 012 (white), Chaos, Cosmos, Cosmos (white) and one from each of the Final Fantasy
+  I to XIII logos. The night blue of before is gone: another recompilation's menu looks much the same.
+- [Disc mods](disc-mods.md#for-the-player) have a settings tab of their own, between Cheats and System.
+
 ## Next steps
 
 1. ~~Read PortableKit's sources.~~ Done; see above.

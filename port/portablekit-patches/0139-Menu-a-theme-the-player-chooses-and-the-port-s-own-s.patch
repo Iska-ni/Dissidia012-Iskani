@@ -1,0 +1,432 @@
+From 18529cfd05bc8183bd134fec6dd0a7d2cd06cfd1 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 20:22:27 +1030
+Subject: [PATCH] Menu: a theme the player chooses, and the port's own settings
+ pages
+
+A game's profile could give one look for the port's own screens
+(GameProfile::theme). It can now offer several: GameProfile::themes lists
+ThemeChoice entries (a key for settings.ini, a name for the menu, an
+InterfaceTheme), the first the default. Only their colours count; the
+faces and the title stay GameProfile::theme's.
+
+- Settings: ui.menu_theme holds the key; empty or unknown means the
+  first. <prefix>_MENU_THEME sets it for a run.
+- ui::chosen_theme() picks the theme; the interface takes its colours at
+  attach.
+- The System page has a Menu section, after Quit game and before Saves,
+  with a Menu theme row when the profile offers themes. A change
+  recolours at once (Layer::reapply_theme_colours: the colours now,
+  ImGui's styles on the next frame); the menu itself is the preview. The
+  System page's hints now show Change when it has the row.
+- The Confirm button preview's unlit discs are a shade of the text over
+  the panel instead of a fixed dark blue, so their letters read on a
+  light theme.
+
+A row that changes its value with left and right now cancels ImGui's own
+move for that press (horizontal_press). On the System page the move went
+on to an item of the settings window beside the rows, so after a theme
+change no row was focused: the bar and the side panel's text went, and
+the next press up landed two rows from where the focus had been.
+
+ui::add_settings_page(name, rows) adds a page of the port's own to the
+settings' tabs, after Cheats and before System, so L1 and R1 reach it.
+The tab names, the page dispatch, the hints and the System page's card
+follow System to its new place (system_tab()).
+
+Verified with Dissidia 012 (Windows 11, clang build, x4 window, scripted
+pad): a fresh settings.ini starts on the first theme; Menu theme on the
+System page steps forward and back, wrapping, every screen recolouring
+the same frame, and the focus stays on the row (checked 2 and 15 frames
+after a change, and on the next press down); the key is saved and the
+next start opens in it; the port's Disc mods page sits between Cheats
+and System and L1/R1 reach it; the Video page no longer has the row.
+Framework tests 24/24 (ad hoc left out); the port's tests pass. Not
+tried: Linux, Android, the setup screens with a theme chosen, the classic
+menu.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/profile.hpp           | 11 ++++++
+ host/settings/settings.cpp |  6 +++
+ host/settings/settings.hpp |  1 +
+ host/ui/layer.cpp          | 10 ++++-
+ host/ui/layer.hpp          |  5 +++
+ host/ui/menu.cpp           | 75 ++++++++++++++++++++++++++++++++------
+ host/ui/menu_look.cpp      |  4 +-
+ host/ui/ui.hpp             |  3 ++
+ host/ui/widgets.cpp        | 20 +++++++++-
+ host/ui/widgets.hpp        |  5 +++
+ 10 files changed, 124 insertions(+), 16 deletions(-)
+
+diff --git a/host/profile.hpp b/host/profile.hpp
+index d5007ee..d78e926 100644
+--- a/host/profile.hpp
++++ b/host/profile.hpp
+@@ -279,6 +279,13 @@ struct InterfaceTheme {
+     const char *subtitle = nullptr;
+ };
+ 
++// A theme the player can choose on the System page (GameProfile::themes).
++struct ThemeChoice {
++    const char *key;              // in settings.ini, ui.menu_theme: "d012"
++    const char *name;             // in the menu: "Dissidia 012"
++    const InterfaceTheme *theme;  // only its colours count; faces and title are GameProfile::theme's
++};
++
+ struct GameProfile {
+     // --- What the port is called -------------------------------------------
+     const char *app_name;          // the executable: "MHP3rdNative"
+@@ -537,6 +544,10 @@ struct GameProfile {
+     // --- The menu ---------------------------------------------------------------
+     // Its colours, faces and title. Null: PortableKit's own.
+     const InterfaceTheme *theme = nullptr;
++    // Colours the player can choose instead, on the System page (Menu theme),
++    // the first the default; a change shows at once. Faces and title stay
++    // `theme`'s. Empty: `theme`'s colours, and no row.
++    std::span<const ThemeChoice> themes = {};
+     // What the menu says this game does with what the framework hands it, in
+     // whole sentences. Null: a sentence that suits any game.
+     // Controls > Right stick, set to Camera.
+diff --git a/host/settings/settings.cpp b/host/settings/settings.cpp
+index 2d090d9..0f84d0e 100644
+--- a/host/settings/settings.cpp
++++ b/host/settings/settings.cpp
+@@ -437,6 +437,12 @@ const std::vector<Field> &fields() {
+          [](Settings &s, const std::string &t) { return parse_bool(t, s.menu_pause_multiplayer); },
+          [](const Settings &s) { return std::string(s.menu_pause_multiplayer ? "1" : "0"); },
+          [](Settings &s, const char *t) { s.menu_pause_multiplayer = variable_flag(t); }},
++        {"ui.menu_theme", "MENU_THEME",
++         [](Settings &s, const std::string &t) {
++             s.menu_theme = t;
++             return true;
++         },
++         [](const Settings &s) { return s.menu_theme; }, [](Settings &s, const char *t) { s.menu_theme = t; }},
+         {"network.recent", nullptr,
+          [](Settings &s, const std::string &t) {
+              s.adhoc_recent.clear();
+diff --git a/host/settings/settings.hpp b/host/settings/settings.hpp
+index 1ae141e..270f2de 100644
+--- a/host/settings/settings.hpp
++++ b/host/settings/settings.hpp
+@@ -151,6 +151,7 @@ struct Settings {
+     // Interface
+     bool menu_pause{true};             // opening the menu pauses the game
+     bool menu_pause_multiplayer{};     // ...also during ad hoc play, where a paused game stops answering its peers
++    std::string menu_theme;            // a GameProfile::themes key; empty or unknown: the first
+     bool menu_hint_seen{};             // the "Esc / L3+R3 opens the menu" hint was shown
+     std::string last_folder;           // where the setup's file browser was last used
+ 
+diff --git a/host/ui/layer.cpp b/host/ui/layer.cpp
+index 3d0b03c..5b8a8c7 100644
+--- a/host/ui/layer.cpp
++++ b/host/ui/layer.cpp
+@@ -247,7 +247,7 @@ bool Layer::attach(gpu::VulkanRenderer &renderer) {
+     }
+     // Any connected pad drives the interface, not only the one the game reads.
+     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
+-    apply_theme_colours(portablekit::game().theme);
++    apply_theme_colours(chosen_theme());
+     load_fonts();
+     load_game_text_font();
+     std::string error;
+@@ -459,13 +459,19 @@ void Layer::apply_theme() {
+     if (settings::kPlatform == settings::Platform::Android || portablekit::env_set("CLASSIC_MENU")) menu = size;
+     if (const char *forced = portablekit::env("MENU_TEXT_SIZE"); forced != nullptr && std::atof(forced) >= 8.0)
+         menu = std::round(static_cast<float>(std::atof(forced)));
+-    if (size == font_size_ && menu == menu_font_size_) return;
++    if (size == font_size_ && menu == menu_font_size_ && !restyle_) return;
+     font_size_ = size;
+     menu_font_size_ = menu;
++    restyle_ = false;
+     ImGui::GetStyle() = make_style(scale(), font_size_);
+     menu_style() = make_style(menu_font_size_ / 20.0f, menu_font_size_);
+ }
+ 
++void Layer::reapply_theme_colours() {
++    apply_theme_colours(chosen_theme());
++    restyle_ = true;
++}
++
+ Layer::MenuScale::MenuScale() {
+     Layer &layer = Layer::get();
+     saved_ = layer.font_size_;
+diff --git a/host/ui/layer.hpp b/host/ui/layer.hpp
+index ce194a7..b8b48fd 100644
+--- a/host/ui/layer.hpp
++++ b/host/ui/layer.hpp
+@@ -118,6 +118,10 @@ public:
+     // moves. From the next frame.
+     void set_left_stick_ignored(bool ignored) { ignore_left_stick_ = ignored; }
+ 
++    // The player chose another theme (ui.menu_theme): its colours from
++    // now, ImGui's style from the next frame.
++    void reapply_theme_colours();
++
+ private:
+     bool handle_event(const SDL_Event &event);
+     void resolve_escape();
+@@ -130,6 +134,7 @@ private:
+     InputDevice device_{InputDevice::Keyboard};
+     float font_size_{};
+     float menu_font_size_{};
++    bool restyle_{};  // the theme's colours changed: rebuild the styles
+     std::string description_;
+     std::string focused_label_;
+     std::string focused_key_;
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index b86f684..16b067c 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -127,6 +127,32 @@ std::vector<void (*)()> &port_system_rows() {
+     return list;
+ }
+ 
++// The port's own pages (add_settings_page): tabs 5 on, before System.
++struct PortPage {
++    const char *name;
++    void (*rows)();
++};
++
++std::vector<PortPage> &port_pages() {
++    static std::vector<PortPage> list;
++    return list;
++}
++
++// The settings' tabs: Video to Cheats (0 to 4), the port's pages, System last.
++constexpr int kFirstPortTab = 5;
++int system_tab() { return kFirstPortTab + static_cast<int>(port_pages().size()); }
++
++std::vector<const char *> tab_names() {
++    std::vector<const char *> names = {"Video", "Audio", "Controls", "Network", "Cheats"};
++    for (const PortPage &page : port_pages()) names.push_back(page.name);
++    names.push_back("System");
++    return names;
++}
++
++// Whether the page has rows that left and right change, for the hints. All
++// do but System, until a profile offers menu themes there.
++bool page_has_changes(int tab) { return tab != system_tab() || !portablekit::game().themes.empty(); }
++
+ int cycle(int value, int delta, int count) { return ((value + delta) % count + count) % count; }
+ 
+ // What a player can play on (Controls > Player 1 and Player 2): Automatic,
+@@ -271,7 +297,7 @@ bool Menu::sub_screen_open() const {
+     // Back closes the font list, the texture packs, the cheat file or the
+     // save import and export before it leaves the page.
+     return (tab_ == 0 && (font_list_open() || texture_pack_screen_open())) || (tab_ == 4 && cheat_file_open_) ||
+-           (tab_ == 5 && save_screen_open());
++           (tab_ == system_tab() && save_screen_open());
+ }
+ 
+ void Menu::page() {
+@@ -281,7 +307,10 @@ void Menu::page() {
+     case 2: controls(); break;
+     case 3: network(); break;
+     case 4: cheat_page(); break;
+-    default: system(); break;
++    default:
++        if (tab_ >= kFirstPortTab && tab_ < system_tab()) port_pages()[static_cast<std::size_t>(tab_ - kFirstPortTab)].rows();
++        else system();
++        break;
+     }
+ }
+ 
+@@ -336,8 +365,8 @@ bool Menu::frame() {
+ 
+ void Menu::classic_frame() {
+     begin_panel("##menu", portablekit::game().project_name, paused_ ? "Paused" : "Running", true);
+-    static const char *const kTabs[] = {"Video", "Audio", "Controls", "Network", "Cheats", "System"};
+-    const bool switched = tab_bar(kTabs, 6, tab_) || first_frame_;
++    const std::vector<const char *> tabs = tab_names();
++    const bool switched = tab_bar(tabs.data(), static_cast<int>(tabs.size()), tab_) || first_frame_;
+     first_frame_ = false;
+     begin_content();
+     if (switched) {
+@@ -346,7 +375,7 @@ void Menu::classic_frame() {
+     }
+     page();
+     begin_footer();
+-    if (tab_ == 5)
++    if (!page_has_changes(tab_))
+         hints({{Control::Confirm, "Select"}, {Control::Back, "Back"}, {Control::Tabs, "Section"},
+                {Control::Menu, "Resume"}});
+     else
+@@ -2030,6 +2059,25 @@ void Menu::system() {
+                    colors::kDanger))
+         confirm_ = Confirm::Quit;
+ 
++    // The colours of the port's own screens, when the profile offers a choice
++    // (GameProfile::themes). The menu itself is the preview: a change shows
++    // at once.
++    if (const std::span<const ThemeChoice> themes = portablekit::game().themes; !themes.empty()) {
++        section("Menu");
++        const InterfaceTheme *chosen = chosen_theme();
++        int current = 0;
++        for (std::size_t i = 0; i < themes.size(); ++i) {
++            if (themes[i].theme == chosen) current = static_cast<int>(i);
++        }
++        if (const int delta = choice_row("Menu theme", themes[current].name,
++                                         options_for("ui.menu_theme",
++                                                     "The colours of this menu and the port's other screens."))) {
++            s.menu_theme = themes[cycle(current, delta, static_cast<int>(themes.size()))].key;
++            Layer::get().reapply_theme_colours();
++            settings::save();
++        }
++    }
++
+     section("Saves");
+     save_rows();
+ 
+@@ -2342,8 +2390,8 @@ void Menu::pause_screen() {
+ }
+ 
+ bool Menu::tab_strip(ImVec2 at) {
+-    static const char *const kTabs[] = {"Video", "Audio", "Controls", "Network", "Cheats", "System"};
+-    constexpr int kCount = 6;
++    const std::vector<const char *> tabs = tab_names();
++    const int kCount = static_cast<int>(tabs.size());
+     const int before = tab_;
+     const bool typing = ImGui::GetIO().WantTextInput;
+     if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (!typing && ImGui::IsKeyPressed(ImGuiKey_Q, false)))
+@@ -2360,7 +2408,7 @@ bool Menu::tab_strip(ImVec2 at) {
+     const float spacing = size * 0.12f;
+     ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+     for (int i = 0; i < kCount; ++i) {
+-        std::string name(kTabs[i]);
++        std::string name(tabs[static_cast<std::size_t>(i)]);
+         for (char &c : name)
+             if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+         const float text_width = spaced_text(nullptr, caps_font(), size, {}, 0, name.c_str(), spacing);
+@@ -2472,7 +2520,7 @@ void Menu::settings_screen() {
+ 
+     // The buttons, at the bottom right.
+     look::hairline(draw, {margin, footer_top}, width - margin * 2.0f);
+-    const bool change = tab_ != 5;
++    const bool change = page_has_changes(tab_);
+     const float hint_width = change ? hints_width({{Control::Confirm, "Select"},
+                                                    {Control::Change, "Change"},
+                                                    {Control::Back, "Pause menu"},
+@@ -2582,10 +2630,9 @@ float Menu::page_card(float width) {
+         });
+         break;
+     }
+-    case 5:
+-        height = card(width, [&](float) { system_about(); });
++    default:
++        if (tab_ == system_tab()) height = card(width, [&](float) { system_about(); });
+         break;
+-    default: break;
+     }
+     return height;
+ }
+@@ -2835,6 +2882,10 @@ void add_system_rows(void (*rows)()) {
+     if (rows != nullptr) port_system_rows().push_back(rows);
+ }
+ 
++void add_settings_page(const char *name, void (*rows)()) {
++    if (name != nullptr && rows != nullptr) port_pages().push_back({name, rows});
++}
++
+ void draw_over_game() {
+     Layer &layer = Layer::get();
+     if (!layer.attached()) return;
+diff --git a/host/ui/menu_look.cpp b/host/ui/menu_look.cpp
+index 2d73eb3..6fd48b0 100644
+--- a/host/ui/menu_look.cpp
++++ b/host/ui/menu_look.cpp
+@@ -204,7 +204,9 @@ ImU32 xbox_colour(input::FaceButton face) {
+ 
+ // A face button as the pad of `kind` labels the one at `face`.
+ void face_button(ImDrawList *draw, ImVec2 c, float r, input::PadKind kind, input::FaceButton face, bool lit) {
+-    const ImU32 disc = lit ? colors::kRowFocus : IM_COL32(26, 29, 41, 255);
++    // Unlit: a shade of the text over the panel, so the ink reads on a light
++    // theme as on a dark one.
++    const ImU32 disc = lit ? colors::kRowFocus : faded(colors::kText, 0.12f);
+     const ImU32 ink = lit ? colors::kHeading : colors::kTextDim;
+     draw->AddCircleFilled(c, r, disc);
+     draw->AddCircle(c, r, lit ? colors::kHeading : colors::kTextFaint, 0, std::max(1.0f, px(1.0f)));
+diff --git a/host/ui/ui.hpp b/host/ui/ui.hpp
+index f8c1aa7..0fc8909 100644
+--- a/host/ui/ui.hpp
++++ b/host/ui/ui.hpp
+@@ -70,6 +70,9 @@ void add_controls_rows(void (*rows)());
+ void add_network_log_lines(void (*lines)(std::vector<std::string> &));
+ // And on the System page, after Saves and before About.
+ void add_system_rows(void (*rows)());
++// A page of the port's own among the settings' tabs, after Cheats and
++// before System, so L1 and R1 reach it: its name on the tab, and its rows.
++void add_settings_page(const char *name, void (*rows)());
+ // Where the game's 480x272 picture was last drawn, in ImGui's coordinates
+ // (window coordinates): a point (x, y) of the PSP's screen is at
+ // (left + x * width / 480, top + y * height / 272). The whole PSP screen
+diff --git a/host/ui/widgets.cpp b/host/ui/widgets.cpp
+index 64953e9..ec0a42f 100644
+--- a/host/ui/widgets.cpp
++++ b/host/ui/widgets.cpp
+@@ -4,6 +4,7 @@
+ #include "ui/layer.hpp"
+ 
+ #include "gpu/vulkan_renderer.hpp"
++#include "settings/settings.hpp"
+ 
+ #include "imgui_internal.h"
+ 
+@@ -16,6 +17,16 @@
+ 
+ namespace portablekit::ui {
+ 
++const InterfaceTheme *chosen_theme() {
++    const GameProfile &game = portablekit::game();
++    if (game.themes.empty()) return game.theme;
++    const std::string &key = settings::current().menu_theme;
++    for (const ThemeChoice &choice : game.themes) {
++        if (choice.theme != nullptr && choice.key != nullptr && key == choice.key) return choice.theme;
++    }
++    return game.themes.front().theme != nullptr ? game.themes.front().theme : game.theme;
++}
++
+ void apply_theme_colours(const InterfaceTheme *theme) {
+     if (theme == nullptr) return;
+     // 0xRRGGBBAA as ImGui packs it.
+@@ -86,13 +97,20 @@ const char *shown_end(const char *label) {
+ }
+ float px(float value) { return std::round(value * Layer::get().scale()); }
+ 
+-// Left or right on the keyboard, the D-pad or the left stick, with repeat.
++// Left or right on the keyboard, the D-pad or the left stick, with repeat,
++// for the focused row that changes its value with them. The press is the
++// row's: ImGui's own move left or right is cancelled, or it could carry the
++// focus out of the rows to an item of the window around them (seen on the
++// System page: the focus left Menu theme and no row showed it).
+ int horizontal_press() {
+     int delta = 0;
+     for (ImGuiKey key : {ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft})
+         if (ImGui::IsKeyPressed(key, true)) delta = -1;
+     for (ImGuiKey key : {ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight})
+         if (ImGui::IsKeyPressed(key, true)) delta = 1;
++    const ImGuiContext &g = *ImGui::GetCurrentContext();
++    if (delta != 0 && g.NavMoveSubmitted && (g.NavMoveDir == ImGuiDir_Left || g.NavMoveDir == ImGuiDir_Right))
++        ImGui::NavMoveRequestCancel();
+     return delta;
+ }
+ 
+diff --git a/host/ui/widgets.hpp b/host/ui/widgets.hpp
+index 18e0990..ddf11ce 100644
+--- a/host/ui/widgets.hpp
++++ b/host/ui/widgets.hpp
+@@ -45,6 +45,11 @@ inline ImU32 kValue = IM_COL32(246, 220, 174, 255);
+ // Sets the colours above from a game's theme; null leaves PortableKit's.
+ void apply_theme_colours(const portablekit::InterfaceTheme *theme);
+ 
++// The theme whose colours the interface uses: the player's choice
++// (ui.menu_theme) among GameProfile::themes, else the first of them, else
++// GameProfile::theme. Null: PortableKit's own.
++[[nodiscard]] const portablekit::InterfaceTheme *chosen_theme();
++
+ // The theme's faces, null when the profile has none: titles and section
+ // names, and the capitals of tabs and labels.
+ [[nodiscard]] ImFont *heading_font();
+-- 
+2.53.0.windows.1
+
