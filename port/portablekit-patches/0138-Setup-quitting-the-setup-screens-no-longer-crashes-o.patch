@@ -1,0 +1,43 @@
+From 3dd1622b2cc5212b4ec16d6c0ed0db79fdc0d16c Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 22:06:39 +1030
+Subject: [PATCH] Setup: quitting the setup screens no longer crashes on Linux
+
+main() returned from the setup screens (the player quit, or a missing
+file) without ending the renderer's present thread, which only the end
+of a game did. The renderer's exit handler then stopped it after the
+interface's statics were gone, and the program ended with SIGSEGV
+(exit 139) on Linux: the welcome screen quit with Esc, or the program
+stopped by SIGTERM there. Every return from main() now ends the present
+thread first. stop_presenting() does nothing without a renderer.
+
+Checked in WSL (WSLg, lavapipe) with Dissidia 012's installer build: the
+welcome screen quit with Esc ended with SIGSEGV (exit 139) before, and
+with exit 1 after, the code main() gives a setup the player quit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/main.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/host/main.cpp b/host/main.cpp
+index 2f53121..033c6e3 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -350,6 +350,13 @@ int main(int argc, char **argv) {
+     portablekit::install::wait_for_previous_run();
+     ensure_main_stack(argv);
+ #endif
++    // Every way out of here (the setup screens quit, a missing file, an error)
++    // ends the renderer's present thread first, as the end of a game does
++    // below: at exit it would still present while the interface's statics are
++    // torn down. Quitting the setup screens crashed so on Linux (SIGSEGV).
++    struct StopPresentingOnReturn {
++        ~StopPresentingOnReturn() { portablekit::stop_presenting(); }
++    } stop_presenting_on_return;
+     try {
+         if (argc > 1 && std::string(argv[1]) == "--adhoc-server") return run_adhoc_server(argc, argv);
+         Options options;
+-- 
+2.53.0.windows.1
+

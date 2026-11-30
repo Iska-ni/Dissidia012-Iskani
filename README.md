@@ -329,11 +329,12 @@ first (hold the power button, **Switch to Desktop**).
 anywhere on the machine or its SD card. The Japanese and Asian releases do not work.
 
 **3. Run the setup.** Double-click it in the file manager (Dolphin on the Deck) and choose **Execute** if asked. If
-nothing happens, right-click it, **Properties**, **Permissions**, tick **Is executable**, and try again. It asks for
-your ISO, where to install (`~/Games/Dissidia012` unless you choose another folder) and whether to copy the ISO into
-that folder, then sets the game up from it: it decrypts the game's program and compiles the game's code with the
-compiler that comes with it. That takes a few minutes (about 8 on a Steam Deck). Nothing is downloaded, and nothing
-made from your disc leaves your machine.
+nothing happens, right-click it, **Properties**, **Permissions**, tick **Is executable**, and try again. It asks
+where to install (`~/Games/Dissidia012` unless you choose another folder, or `~/Games/Dissidia012-linux` when that
+folder already holds the Windows version), copies the game's program there and starts it. The game then asks for your ISO and whether to copy it into its folder, and sets itself up from it: it decrypts
+the game's program and compiles the game's code with the compiler that comes with it. That takes a few minutes
+(about 8 on a Steam Deck), and then the game starts. Nothing is downloaded, and nothing made from your disc leaves
+your machine.
 
 **4. Add it to Steam.** The game is now in the application menu under **Games**. Right-click
 **Dissidia 012 (PC port)** and choose **Add to Steam**. It runs natively: leave the game's **Compatibility** setting
@@ -355,14 +356,15 @@ crash writes where it happened at the end of the log.
 
 You need 64-bit x86 Linux from about 2021 on (glibc 2.34 or newer) with a Vulkan graphics driver, about 1.5 GB of
 free space while it sets up (3.2 GB if the ISO is copied in; the installed game then takes about 600 MB), and FUSE to
-start the AppImage, which most systems have. The setup's windows need `zenity`; without it, the setup asks its
-questions in a terminal window. SteamOS has all of these.
+start the AppImage, which most systems have. The setup asks its questions in the game's own window; where that
+cannot open, it asks them in a terminal window. SteamOS has all of these.
 
 - **The Battle BGM Maker** (for making music mods) is a download of its own,
   `Dissidia012-BgmMaker-<version>-x86_64.AppImage`. Make it executable as in step 3 and open it; nothing is
   installed. It finds the game by itself, and if you have more than one copy, it asks which one and remembers.
   Kept in the game's folder, it always works on that copy.
-- Install it in a folder of its own: the setup will not install over the Windows version's folder (a Proton install).
+- The setup never installs over the Windows version's folder (a Proton install). When `~/Games/Dissidia012` holds
+  it, the setup suggests `~/Games/Dissidia012-linux` instead.
 - The Linux build and setup are made on a Windows PC with WSL; see [docs/port/platforms.md](docs/port/platforms.md).
 
 ## Quick start (Android)

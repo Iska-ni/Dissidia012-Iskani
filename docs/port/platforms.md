@@ -192,7 +192,8 @@ were copied in. Two faults the owner found, both in PortableKit (worktree `Porta
   has no `libgcc_eh.a` (its unwinder is in `libgcc.a`), so an empty archive stands in for the one clang names; and
   the sysroot's absolute symlinks are made relative. clang and lld themselves need glibc 2.34, libstdc++ and zlib
   (SteamOS has glibc 2.43); the game needs 2.31.
-- **The wizard** (`tools/port/linux_setup/AppRun`): zenity dialogs (SteamOS ships zenity), text prompts in a
+- **The wizard** (`tools/port/linux_setup/AppRun`; its zenity dialogs became the port's own screens on
+  29 November, see below): zenity dialogs (SteamOS ships zenity), text prompts in a
   terminal, or none with `D012_SETUP_ISO` and `D012_SETUP_DIR`. Started from the desktop with no zenity (and so no
   terminal), it opens a terminal window and runs itself again in it: the first of `xdg-terminal-exec`,
   `x-terminal-emulator`, konsole, gnome-terminal, ptyxis, kgx, xfce4-terminal, mate-terminal, alacritty, kitty, foot,
@@ -240,6 +241,64 @@ were copied in. Two faults the owner found, both in PortableKit (worktree `Porta
   (`tools/local/port/build-d012-linux-clang`, `build-d012-linux-installer`): it links, `d012_tests` all pass, a
   headless run takes the 31 mod tracks and the 222 DLC files, and `--compile-game` (3 min 16 s) makes `main.dll`
   and the same four overlay libraries, which boot.
+
+## Linux: the setup on the port's own screens (29 November 2026)
+
+The AppImage's setup no longer uses zenity. On a desktop, `AppRun` runs `payload/D012Native --linux-setup` from the
+AppImage (`port/host/d012_linux_setup.cpp`), with a temporary data directory so nothing is written into the
+AppImage. Its screens use the port's theme ([menu.md](menu.md), "The look") and PortableKit's widgets:
+
+- **Install Dissidia 012 (PC port) <version>:** what the setup does, the install folder, Install here (Update here
+  over a copy already there, with a note that saves, settings and mods stay), Choose another folder, and the menu
+  entry's "Add to Steam" note. The folder is the first of `~/Games/Dissidia012`, `Dissidia012-linux`,
+  `Dissidia012-linux-2` and `-3` that is missing, empty or a copy this setup installed (`folder_in`), with a line
+  saying why when it is not the first: "Dissidia012 next to it holds the Windows version of the port (for
+  Proton)", another copy, or other files. Refused, in red: a folder with the Windows version (`D012Native.exe`),
+  the home folder itself, the root, the setup's own folder, a file, a folder that cannot be written.
+- **Choose the install folder:** PortableKit's file browser, folders only, with "Install in this folder". The
+  browser makes no folders, so a chosen folder that holds other things gets a folder of its own inside it, by the
+  same names; an empty one, or one with the game already in it, is used as it is.
+- **Installing the program:** PortableKit's progress screen (`run_task`) while the payload is copied, each file
+  under `.setup-part` and renamed over the old one; `data/` and `game-code/` are left alone. Then `setup.ini` gets
+  the version (other lines kept: the menu's Download and install looks for the file) and the menu entry is written
+  as the text setup writes it, with `Icon=<folder>/dissidia012.png`.
+- **The installed copy starts** in a session of its own, without the setup's variables (its data directory, the
+  AppImage's, a test's input script). Its first start is PortableKit's setup (disc image, copy or use in place),
+  then `prepare_at_start` (`port/host/d012_game_code.cpp`), which now runs on Linux as on Windows: no `main.so`,
+  or one made for another version, compiles on the setup's screens. A compile at a start then writes the menu
+  entry again, so the desktop reads the icon the compile wrote.
+- **No window** (exit code 3), a terminal, `D012_SETUP_TEXT=1`, or `D012_SETUP_ISO` with `D012_SETUP_DIR`: the text
+  setup, as before but without zenity. Started from the desktop with no window, it still opens a terminal window.
+- The setup ends with `portablekit::stop_presenting()`, as PortableKit's `main` does: without it the renderer's
+  exit handler stopped the present thread after the interface's statics were gone, and quitting crashed (SIGSEGV).
+  PortableKit's own `main` had the same crash when its setup screens were quit (0.9.0 too: Esc on the welcome
+  screen ended with exit 139), which every Linux first start now passes through: patch 0138 ends the thread on
+  every return from `main`.
+- The copy is started with the setup's other descriptors closed at exec, so its connection to the display does not
+  keep the setup's window up while the game runs.
+
+V (WSL with WSLg and lavapipe, a fake home folder, test data only, driven by `D012_INPUT_SCRIPT` and
+`D012_INPUT_LIVE`, each capture looked at): the first screen; the browser (starting in `~/Games`); `~/Games`,
+which held another folder, chosen and shown as `~/Games/Dissidia012`; 525 MB installed in about 3 s; `setup.ini`
+and the menu entry written; the copy started with its own data directory. Its first start: the USA ISO dropped on
+the window, checked, used in place, 324 parts compiled on the screens in 3 min 6 s, the menu entry written again
+with the icon there, All set, Play, the game's first screen, quit with code 0. A second start loads `main.so`
+without compiling. The setup again into the same folder (Update here): a save kept, `main.so` untouched, the game
+started. `D012_NO_RENDER=1`: "the setup asks as text". The text setup unattended: installed and compiled in 172 s
+(324 parts in 2 min 39 s), menu entry with the icon, and the next start did not compile. The welcome screen quit
+with Esc: exit 139 before patch 0138, 1 after. The RecompLauncher mode's 31 checks pass. The default folder in five
+homes: nothing yet (`Dissidia012`), a setup copy there (Update here), the Windows version there (`Dissidia012-linux`
+with the line), that and another copy in `Dissidia012-linux` (`Dissidia012-linux-2`), and `~/Games` chosen in the
+browser beside the Windows version (`Dissidia012-linux`).
+
+V (Steam Deck, Desktop Mode, 30 November, run by the owner, who reported it works; the rest read back over SSH):
+installed into an empty `~/Games/Dissidia012-setuptest` (the Deck's `~/Games/Dissidia012` is the Proton copy; this
+was before the default above), the disc used in place from the Proton copy, 324 parts compiled on the screens in
+8 min 28 s; `main.so`, `dissidia012.png` and the menu entry with the icon written; the log shows the Deck's
+controller connected and no crash lines.
+
+**Not checked yet:** Game Mode with the AppImage added to Steam, a desktop other than the Deck's, the browser's
+System dialog, and the AppImage run through FUSE rather than unpacked.
 
 ## Next steps, if wanted
 
