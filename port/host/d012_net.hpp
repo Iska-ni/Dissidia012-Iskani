@@ -157,12 +157,18 @@ struct Pads {
 Pads exchange(std::uint64_t frame, const input::Pad &mine);
 
 // Rollback: how many frames this copy may run past the other's latest input in
-// the open battle, guessing it; 0 keeps the lockstep. The guessed frames come
-// off the automatic input delay. Fixed as each battle opens, by
-// D012_NET_ROLLBACK or online.rollback: a number (1 to 12), "off", or empty
-// or "auto", the default: 7 for a battle through the public server (Play
-// online), off for a session hosted or joined.
+// the open battle, guessing it; 0 keeps the lockstep. Fixed as each battle
+// opens, by D012_NET_ROLLBACK or online.rollback: a number (1 to 12), "off", or
+// empty or "auto", the default: 7 for a battle through the public server (Play
+// online), off for a session hosted or joined. Each copy sends its window as
+// the battle links. With both on, the frames a guess may cover come off the
+// automatic input delay, as many as the slower copy can run again in about 25
+// ms (d012_rollback_delay.hpp); with either off, none do.
 [[nodiscard]] std::uint32_t rollback_frames();
+// How long this device takes to run a battle frame again (`ms`), learned from
+// `frames` frames of its earlier battles, 0 for a guess: sent as the next
+// battle links (d012_rollback_delay.hpp). D012_NET_REDO_MS sets it for a test.
+void set_redo_cost(double ms, std::uint32_t frames);
 // Rollback's exchange: both pads for `frame` without waiting for the other's,
 // guessed (`guessed`) when it has not come. A frame run again (`rerun`) keeps
 // the input this copy sent for it, sends nothing and never waits.

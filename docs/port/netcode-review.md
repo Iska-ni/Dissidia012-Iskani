@@ -51,10 +51,15 @@ direct battles, 13; the frames' balance with rollback, 18).
   copy anywhere else); the music's stored bytes and finished display lists no longer grow with every save. On the
   Steam Deck a save went from 5.9 to about 1.5 ms and a restore from 5.1 to 1.7 ms; the battle's one whole copy is
   made on its first frame, in the opening. Redoing a frame still costs about 12 ms there (the game's own frame).
+- **Input delay by device (4.5, built 29 November, committed 30 November):** each copy says how long it takes to run
+  a frame again (learned from its battles), and on a long connection the battle takes a frame more of input delay
+  rather than let a guess cover more frames than the slower device can redo in about 25 ms. On the Steam Deck at a
+  200 ms round trip that was 2 frames of delay instead of 1: a frame shown late after a wrong guess was about 12 ms
+  less late, and the worst gap went from 123 ms to 74. The Network page has a Rollback row.
 - **Recommended, cheapest first (section 4):** log more (which inputs cause wrong guesses, and what a rewind costs;
   built, 4.1), save only the frames that run on a guess (built, 4.2), stop small stick movements from counting as
-  wrong guesses (the dead-zone part built, 4.3), then copy only the memory that changed (built, 4.4). After that, choose input delay against rollback by distance and by
-  device, add IPv6, and add relays nearer the players. Swapping to Valve's library is not recommended (section 5).
+  wrong guesses (the dead-zone part built, 4.3), then copy only the memory that changed (built, 4.4), and choose input delay against rollback by distance and by
+  device (built, 4.5). After that, add IPv6 and relays nearer the players. Swapping to Valve's library is not recommended (section 5).
 
 ## 1. Co-op netcode and fighting-game netcode
 
@@ -249,6 +254,10 @@ redoing frames, and frames that came late. Optionally, one line of numbers at th
 server (round trip, rewinds, waits, platform; no addresses), so direct battles show up in its log too. That part
 needs a server deploy and a release, and is not built. Every step below can then be checked against real players'
 numbers rather than guesses.
+
+**The owner's condition for the server line (29 November):** it is sent only if the player turns it on: an opt-in
+option worded "Send diagnostic network battle logs to the server", off by default, so each player decides
+whether that information goes out.
 
 **Built.**
 - The link's 900-frame report (`[battle-net] frames N-M`) ends, with rollback, with "guessed N frames, M wrong
@@ -680,7 +689,7 @@ PC's copy (e75af342), set up as in round 7: the owner as Jecht, the PC's scripte
   round it reads "a save after the first" and leaves it out, as the 900-frame lines do (`Rollback::whole`); the
   build that ran round 8 still has the old line.
 
-### 4.5 Input delay against rollback, by distance and device (small to medium)
+### 4.5 Input delay against rollback, by distance and device (built 29 November, tested on one PC and on the Steam Deck, committed 30 November)
 
 With rollback on, the automatic delay is 1 frame for any round trip under about 440 ms (`delay_for` less the window,
 `d012_net.cpp:1171-1174` and `:1278-1279`, V). At 200 ms that means redoing 2-3 frames about 80 times a minute
@@ -688,8 +697,74 @@ With rollback on, the automatic delay is 1 frame for any round trip under about 
 cost, send it in HELLO, and the leading copy could keep the window to what the slower device can redo, putting the
 rest into delay. For example, 2 frames of delay at 200 ms would roughly halve the frames redone (I).
 
-Also: the Network page has no rollback row; it is a settings.ini key only (planned in [online, what comes next](online-next.md)
-5.8, not built). A row (Rollback: On / Off) would let players who prefer the lockstep's feel choose it.
+Also: the Network page had no rollback row; it was a settings.ini key only (planned in [online, what comes next](online-next.md)
+5.8). A row (Rollback: On / Off) would let players who prefer the lockstep's feel choose it. Built below.
+
+**What rounds 7 and 8 added.** Running a frame again costs the Deck 11.3-12.4 ms and this PC about 4.2 ms (the game's
+own frame; 4.4 made the save and restore around it small). With 1 frame of delay, a guess covers the input's trip
+less a frame: at 200 ms, 2-3 frames, so each wrong guess makes a Deck frame 25-36 ms late. On the home network a guess
+covers nothing and the delay is already 1, so this is only for longer connections.
+
+**Built (29 November, on the owner's "Let's do 4.5 next"; committed 30 November on "Yes, commit now").**
+- **The rule** (`port/host/d012_rollback_delay.hpp`): a guess may cover no more frames than the slower copy can run
+  again in 25 ms (`kRedoBudgetMs`, about 3/4 of a frame), at least 1 and no more than either copy's window; the delay
+  is what the connection needs (`delay_for`, as without rollback) less those frames, at least 1. If either copy has
+  rollback off, the delay covers the whole trip. With the measured times, a PC may cover 5 frames and the Deck 2: two
+  PCs keep 1 frame of delay up to about a 370 ms round trip (before, about 440); against a Deck it is 1 frame up to
+  about 170 ms, 2 at 200 ms and 3 at 300 ms.
+- **Each copy's time** is learned from its own battles: at the end of a battle that ran at least 5 frames again,
+  their time joins `rollback-redo.txt` in the data folder (weighted by frames, older battles counting for at most 300).
+  Until then a platform's guess: 5 ms on Windows and macOS, 12 ms elsewhere. `D012_NET_REDO_MS` sets it for a test,
+  `D012_NET_REDO_BUDGET` the 25 ms.
+- **The link**: ABOUT (sent with HELLO and WELCOME) now ends with the copy's rollback window, its time in tenths of a
+  ms and the frames it was learned from; the link's version is 10. The leading copy's delay line says what rollback
+  covers and both times. Before, the leading copy took its own window off the delay without knowing whether the other
+  copy had rollback on.
+- **The Rollback row** (Network page, Online battles, below Always through the server): On (the setting's `auto`,
+  the default: on through Play online) or Off (`off`). The window is now read as each battle opens, so a change counts
+  from the next battle. The Input delay row's help text and [Play online](play-online.md) say how Auto now works.
+- `test_rollback_delay`: the rule with the measured times, windows and rollback off, learning, and the file
+  (red-checked: ignoring the other copy's time fails the PC-against-Deck case).
+
+**Two copies on this PC (V, 29 November).** A 200 ms round trip (`D012_NET_SIM=100` on each), 4,500 frames of the
+scripted fight, both in step to the end. In p46a copy 2 counted a frame run again as the Deck's 11.3 ms
+(`D012_NET_REDO_MS`); in p46b neither did. Copy 1 / copy 2:
+
+| | p46b: both PCs, delay 1 (as before) | p46a: one "Deck", delay 2 |
+| --- | --- | --- |
+| The leading copy's line | rollback covers 3 of 4 frames | rollback covers 2 of 4 frames |
+| Went back | 116 / 114 times | 116 / 114 times |
+| Frames run again | 301 / 288 (about 2.5 a go back, at most 4) | 184 / 167 (about 1.5, at most 3) |
+| Redoing frames, in all | 957 / 909 ms | 524 / 492 ms |
+| Frames begun over 40 ms late | 208 / 187 | 140 / 125 |
+
+- As many wrong guesses either way (buttons, 32-40 each 900 frames at the end); each one now redoes a frame less.
+  At the Deck's 11.3 ms a frame that is a go back of about 17 ms instead of 29.
+- Learning the time at a battle's end was not reached here: the scripted test closes the copies inside the battle.
+- Windows D012Native 62be1f09 and Linux 6627beee share online hash 579c7ada; the port's tests pass on both (WSL).
+
+**On the Steam Deck (V, 30 November, round 9, on the owner's "Deck round first").** The Deck's test install (6627beee;
+4.4's a2028fdb in `Dissidia012-testinstall-before-p46`) against this PC's copy (62be1f09) holding its packets 196 ms
+(`D012_NET_SIM=196`): a 200 ms round trip. The PC's copy challenged, so it led and chose the delay. The owner as Jecht,
+the PC's scripted Lightning, Orphan's Cradle, both battles in step to the end, no waits. Battle A (7574384) as built:
+"rollback covers 2 of 4 frames", 2 frames of delay. Battle B (444629) with `D012_NET_REDO_BUDGET=1000` on the PC's
+copy: 1 frame, as before 4.5. The Deck's figures over the first 4,500 frames of each:
+
+| | Battle B: delay 1 (as before) | Battle A: delay 2 (4.5) |
+| --- | --- | --- |
+| Went back; wrong guesses | 186 times; 526 frames run again | 185 times; 344 frames run again |
+| Frames a go back ran again | most often 3, at most 7 | most often 2, at most 4 |
+| Redoing, in all; a go back (median of the lines shown) | 6.0 s; 33.5 ms | 3.8 s; 21.9 ms |
+| The longest redo; the longest gap between frames | 87.1 ms; 122.7 ms | 39.3 ms; 74.0 ms |
+| Frames begun over 40 ms late | 193 | 192 |
+| The late frames' gap (median of the lines shown); over 60 ms | 68.7 ms; 54 of 69 | 56.9 ms; 6 of 54 |
+
+- As many go backs and late frames either way: on the Deck every go back makes a frame late, as running even one frame
+  again takes 11 ms. What 4.5 changed is how late: about 12 ms less a time, and the worst cut from 123 ms to 74.
+- Both copies learned their time at the battle's end: the Deck 11.0 ms a frame (348 frames), then 11.2 (962); this
+  PC 3.9 ms (1,792 frames). Battle B's line showed both learned times.
+- The PC's copy had none of round 8's long pauses this time.
+- The cost is a frame more of delay for both players at this distance (33 ms between a button and the fighter).
 
 ### 4.6 The path (medium)
 

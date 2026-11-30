@@ -41,6 +41,7 @@
 #include "d012_decomp_harness.hpp"
 #include "d012_decomp_pad.hpp"
 #include "d012_net.hpp"
+#include "d012_rollback_delay.hpp"
 #include "d012_rollback_ring.hpp"
 #include "d012_source_hash.hpp"
 #include "d012_stick_rest.hpp"
@@ -70,8 +71,11 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace d012::comm_battle {
@@ -188,6 +192,42 @@ std::string ms_text(std::chrono::steady_clock::duration d) { return one_place(mi
 Rollback &rollback() {
     static Rollback r;
     return r;
+}
+
+// How long this device takes to run a battle frame again, learned from its
+// online battles and kept in the data folder (d012_rollback_delay.hpp): sent
+// as each battle links, so the leading copy can set the input delay by it.
+std::filesystem::path redo_file() { return portablekit::install::user_data_directory() / "rollback-redo.txt"; }
+
+rollback_delay::RedoCost read_redo_cost() {
+    try {
+        std::ifstream in(redo_file(), std::ios::binary);
+        if (in) {
+            std::ostringstream text;
+            text << in.rdbuf();
+            if (const std::optional<rollback_delay::RedoCost> cost = rollback_delay::from_text(text.str())) return *cost;
+        }
+    } catch (const std::exception &) {
+    }
+    return rollback_delay::platform_guess();
+}
+
+// The battle that ends: what its frames run again teach.
+void learn_redo_cost(const Rollback &r) {
+    const rollback_delay::RedoCost before = read_redo_cost();
+    const rollback_delay::RedoCost after = rollback_delay::learn(before, millis(r.redo_time), r.rerun);
+    if (after.frames == before.frames && after.ms == before.ms) return;
+    try {
+        std::ofstream out(redo_file(), std::ios::binary | std::ios::trunc);
+        out << rollback_delay::to_text(after);
+        if (!out) throw std::runtime_error("not written");
+    } catch (const std::exception &e) {
+        std::cerr << "[comm-battle] " << redo_file().string() << ": " << e.what() << std::endl;
+        return;
+    }
+    std::cout << "[comm-battle] a frame run again took " << one_place(millis(r.redo_time) / static_cast<double>(r.rerun))
+              << " ms in this battle (" << r.rerun << " frames); this device now counts " << one_place(after.ms)
+              << " ms, from " << after.frames << " frames" << std::endl;
 }
 
 struct State {
@@ -537,6 +577,8 @@ void run_handler(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         }
         // A new battle: its own link.
         rollback() = Rollback{};
+        const rollback_delay::RedoCost redo = read_redo_cost();
+        net::battle::set_redo_cost(redo.ms, redo.frames);
         const int player = static_cast<int>(g_ld32(g, net + kLocal));
         // This player's analog movement in battle, as the battle starts.
         net::battle::set_analog_walk(decomp::analog_battle_setting());
@@ -675,6 +717,7 @@ void run_leave_battle(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         std::cout << "[comm-battle] this copy leaves the battle at frame " << s.frame << std::endl;
         net::battle::close(s.frame);
         s.linked = false;
+        learn_redo_cost(rollback());
     }
     if (s.watching) {
         std::cout << "[comm-battle] this copy leaves the watched battle at frame " << s.frame << std::endl;
@@ -759,6 +802,7 @@ void wrap_clock(portablekit::HleRegistrar &hle, const ClockImport &clock) {
 #if defined(PORTABLEKIT_HAS_RENDERER)
 constexpr const char *kDelayKey = "online.input_delay";
 constexpr const char *kAlwaysRelayKey = "online.always_relay";
+constexpr const char *kRollbackKey = "online.rollback";
 
 // A key of settings.ini, kept as PortableKit keeps its own; it leaves the
 // port's keys alone.
@@ -786,9 +830,9 @@ void network_rows() {
     ui::section("Online battles");
     ui::RowOptions options;
     options.description = "How many frames pass between a button and the fighter acting, in online battles. Auto "
-                          "sets it from the connection as the battle starts: 2 up to a round trip of about 100 ms, "
-                          "more beyond. More smooths a poor connection; fewer responds sooner. When the two players' "
-                          "settings differ, the higher counts.";
+                          "sets it as the battle starts, from the connection and, with rollback, from how quickly "
+                          "both players' devices correct a guess. More smooths a poor connection; fewer responds "
+                          "sooner. When the two players' settings differ, the higher counts.";
     if (const char *text = std::getenv("D012_NET_DELAY"); text != nullptr && *text != '\0') {
         options.disabled = true;
         options.note = "Set by D012_NET_DELAY";
@@ -819,6 +863,27 @@ void network_rows() {
         always = !always;
         write_setting(kAlwaysRelayKey, always ? "1" : "0");
     }
+
+    // Rollback (net::battle::rollback_frames): on by default for Play online's
+    // battles; "off" keeps every battle waiting for the other's input. Read
+    // as each battle opens, so a change counts from the next battle.
+    static bool rollback_on = [] {
+        const std::string text = net::setting("D012_NET_ROLLBACK", kRollbackKey);
+        return !(text == "off" || text == "0");
+    }();
+    ui::RowOptions rollback_options;
+    rollback_options.description = "Play online battles go on at once with a guess of the other player's input, and "
+                                   "correct it when the input arrives, so they need less input delay. Off waits for "
+                                   "every input instead. When either player turns it off, the battle waits, with the "
+                                   "input delay the connection needs.";
+    if (const char *text = std::getenv("D012_NET_ROLLBACK"); text != nullptr && *text != '\0') {
+        rollback_options.disabled = true;
+        rollback_options.note = "Set by D012_NET_ROLLBACK";
+    }
+    if (ui::toggle_row("Rollback", rollback_on, rollback_options)) {
+        rollback_on = !rollback_on;
+        write_setting(kRollbackKey, rollback_on ? "auto" : "off");
+    }
 }
 
 // The port's lines at the head of a saved network log: what both fighters'
@@ -829,7 +894,7 @@ void network_log_lines(std::vector<std::string> &lines) {
         lines.push_back("must match: " + what + " = " + (value.empty() ? "-" : value));
     const std::string delay = net::setting("D012_NET_DELAY", kDelayKey);
     const std::string always = net::setting("D012_NET_ALWAYS_RELAY", kAlwaysRelayKey);
-    const std::string rollback = net::setting("D012_NET_ROLLBACK", "online.rollback");
+    const std::string rollback = net::setting("D012_NET_ROLLBACK", kRollbackKey);
     lines.push_back(std::string("analog movement in battle (this player's): ") +
                     (decomp::analog_battle_setting() ? "on" : "off"));
     lines.push_back("battle: UDP " + std::to_string(net::battle::port()) + ", input delay " +
