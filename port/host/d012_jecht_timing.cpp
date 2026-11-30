@@ -21,7 +21,15 @@
 //   0x08000000; battle 0x08B2FD90), EX Mode (char+0x5B2 & 4), in which a
 //   follow-up needs no hit;
 // - a Bravery press (Circle) as the game read it, judged at the frame the
-//   update then reaches.
+//   update then reaches;
+// - when Square links an HP attack after two strong hits: the HP link window
+//   (ranged event 0x37) in the current motion's event track (motion +0x94,
+//   the motion at char+0x130; main 0x0882F30C hands it to the event walker
+//   0x08828E94: +0x02 the ranged events' count, the events from +0x08, each
+//   0x0C bytes and its arguments), for the motion's variant (byte +4 of the
+//   motion table entry at motion +0x4C). Only Jecht's strong finishers have
+//   one; the line shows Square's time then, and the first Square press is
+//   judged as Circle's is (a second one counts for nothing in the game).
 //
 // That goes, under a lock, to lines drawn over the game
 // (portablekit::ui::add_game_overlay) in the style of the battle's command
@@ -89,11 +97,14 @@ constexpr std::uint32_t kAttack = 0x101Cu;
 constexpr std::uint32_t kFrame = 0x1A8u;
 constexpr std::uint32_t kMotion = 0x540u;
 constexpr std::uint32_t kMotionFlags = 0x130u + 0x60u;
+constexpr std::uint32_t kMotionEntry = 0x130u + 0x4Cu;  // the motion table entry; its variant at +4
+constexpr std::uint32_t kMotionTrack = 0x130u + 0x94u;  // the motion's event track
 constexpr std::uint32_t kCharge = 0xD40u;
 constexpr std::uint32_t kState = 0x380u;
 constexpr std::uint32_t kState2 = 0x384u;
 constexpr std::uint32_t kExFlags = 0x5B2u;
 constexpr std::uint32_t kCircle = 0x2000u;
+constexpr std::uint32_t kSquare = 0x8000u;
 constexpr std::uint32_t kHud = 0x7A4u;
 constexpr std::uint32_t kGuide = 0xA8Cu;
 constexpr std::uint32_t kGuideHalf = 0x124u + 0x1Cu;
@@ -142,7 +153,17 @@ struct Shown {
     float stopped_ms = 0.0f;
     jr::Verdict stopped_verdict = jr::Verdict::OnTime;
     bool missed = false;  // the punch did not land, outside EX Mode: no follow-up
+    // Square (the HP link): the current hit has a window for it, and the
+    // line shows its time now (Circle's window has gone by). Its counter stops
+    // at the first press, which decides: an early one spends the link.
+    bool square = false;
+    bool square_turn = false;
+    jr::Window square_frames{};
+    bool square_stopped = false;
+    float square_stopped_ms = 0.0f;
+    jr::Verdict square_stopped_verdict = jr::Verdict::OnTime;
     bool verdict = false;  // a press judged, shown until verdict_until
+    enum class Press { Circle, Square } press = Press::Circle;  // whose verdict
     jr::Judgement judgement{};
     float press_ms = 0.0f;
     std::chrono::steady_clock::time_point verdict_until{};
@@ -175,6 +196,8 @@ struct Reading {
     float frame = 0.0f;
     float step = 2.0f;  // the motion clock's last move in one update
     std::optional<jr::Window> window;  // frames, for `attack`
+    std::uint32_t track = 0;           // the motion's event track
+    std::optional<jr::Window> square;  // frames: Square's HP link window in this motion
     Tables tables;
     // When the last read was, and the host time between reads (smoothed).
     std::chrono::steady_clock::time_point last_read{};
@@ -262,6 +285,47 @@ std::optional<jr::Window> window_after(const Tables &t, std::uint16_t attack) {
     return jr::strong_window(f);
 }
 
+// An attack's tier by its record's name (LOW, MIDDLE, HIGH: a Rush hit).
+jr::Tier tier_of(const Tables &t, std::uint16_t attack) {
+    const auto it = std::find(t.ids.begin(), t.ids.end(), attack);
+    return it == t.ids.end() ? jr::kTierNone : t.tiers[static_cast<std::size_t>(it - t.ids.begin())];
+}
+
+// The ranged events of the motion's event track (motion +0x94), as main
+// 0x08828E94 walks them: the count at +0x02, the events from +0x08; an event
+// is {u16 start, u16 end, u8 type, u8 argument count, u8 variant, u8 mode,
+// u8 form, u8 costume, 2 bytes, the arguments}.
+std::vector<jr::RangedEvent> ranged_events(const psprecomp::GuestMemory &m, std::uint32_t track) {
+    std::vector<jr::RangedEvent> out;
+    if (!ram(track)) return out;
+    const std::uint32_t count = m.load8(track + 2u);
+    std::uint32_t at = track + 8u;
+    for (std::uint32_t i = 0; i < count && ram(at); ++i) {
+        jr::RangedEvent e;
+        e.start = m.load16(at);
+        e.end = m.load16(at + 2u);
+        e.type = m.load8(at + 4u);
+        const std::uint32_t argc = m.load8(at + 5u);
+        e.variant = m.load8(at + 6u);
+        e.mode = m.load8(at + 7u);
+        e.form = m.load8(at + 8u);
+        e.costume = m.load8(at + 9u);
+        for (std::uint32_t a = 0; a < argc && a < 4u; ++a) e.args[a] = m.load32(at + 0xCu + 4u * a);
+        out.push_back(e);
+        at += 0xCu + 4u * argc;
+    }
+    return out;
+}
+
+// Square's window in the fighter's current motion, for its variant.
+std::optional<jr::Window> square_window_now(const psprecomp::GuestMemory &m, std::uint32_t fighter,
+                                            std::uint32_t track) {
+    const std::uint32_t entry = m.load32(fighter + kMotionEntry);
+    const std::uint8_t variant = ram(entry) ? m.load8(entry + 4u) : 0u;
+    const std::vector<jr::RangedEvent> events = ranged_events(m, track);
+    return jr::square_window(events, variant);
+}
+
 void trace_update(const psprecomp::GuestMemory &m, std::uint32_t fighter, std::uint32_t buttons, std::uint32_t stick) {
     Reading &r = reading();
     const std::uint32_t frame = m.load32(fighter + kFrame);
@@ -342,6 +406,7 @@ void update(const psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t
         stick = static_cast<std::uint32_t>(m.load8(last + 8u)) << 8 | m.load8(last + 9u);
     }
     const bool pressed = (buttons & kCircle) != 0u && (r.buttons & kCircle) == 0u;
+    const bool square_pressed = (buttons & kSquare) != 0u && (r.buttons & kSquare) == 0u;
     r.buttons = buttons;
     if (fighter == 0u) {
         const std::lock_guard<std::mutex> hold(shown_lock());
@@ -372,6 +437,21 @@ void update(const psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t
     r.motion = motion;
     r.frame = frame;
     if (new_motion) r.step = 2.0f;
+    // Square's window: from the motion's event track, for a Rush hit.
+    const jr::Tier tier = attack == jr::kNoAttack ? jr::kTierNone : tier_of(r.tables, attack);
+    const std::uint32_t track = m.load32(fighter + kMotionTrack);
+    if (new_motion || track != r.track) {
+        r.track = track;
+        r.square = tier != jr::kTierNone ? square_window_now(m, fighter, track) : std::nullopt;
+        if (trace && tier != jr::kTierNone)
+            std::printf("[jecht] motion %u: track %08X, %zu ranged events, square %s\n", motion, track,
+                        ranged_events(m, track).size(),
+                        r.square ? (std::to_string(static_cast<int>(r.square->begin)) + "-" +
+                                    (std::isinf(r.square->end) ? std::string("end")
+                                                                : std::to_string(static_cast<int>(r.square->end))))
+                                       .c_str()
+                                 : "none");
+    }
     const auto read_time = std::chrono::steady_clock::now();
     if (r.last_read != std::chrono::steady_clock::time_point{}) {
         const float gap = std::chrono::duration<float, std::milli>(read_time - r.last_read).count();
@@ -417,6 +497,7 @@ void update(const psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t
             if (pressed) {
                 const float checked = jr::checked_frame(frame, r.step);
                 s.verdict = true;
+                s.press = Shown::Press::Circle;
                 s.press_ms = jr::ms(checked);
                 s.judgement = jr::judge(checked, *r.window);
                 s.verdict_until = read_time + kVerdictTime;
@@ -432,6 +513,32 @@ void update(const psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t
             }
         } else {
             s.missed = false;
+        }
+
+        // Square: its line once Circle's window has gone by (a press made now
+        // would be checked from frame + 2 steps), its counter, its first press.
+        const bool rush = !winding && tier != jr::kTierNone;
+        s.square = rush && r.square.has_value();
+        if (new_motion) s.square_stopped = false;
+        s.square_turn =
+            s.square &&
+            jr::square_turn(s.window ? r.window : std::optional<jr::Window>{}, r.square, frame + 2.0f * r.step);
+        if (s.square) s.square_frames = *r.square;
+        if (square_pressed && s.square && !s.square_stopped) {
+            const float checked = jr::checked_frame(frame, r.step);
+            s.verdict = true;
+            s.press = Shown::Press::Square;
+            s.press_ms = jr::ms(checked);
+            s.judgement = jr::judge(checked, *r.square);
+            s.verdict_until = read_time + kVerdictTime;
+            s.square_stopped = true;
+            s.square_stopped_ms = s.press_ms;
+            s.square_stopped_verdict = s.judgement.verdict;
+            if (trace)
+                std::printf("[jecht] square at frame %.2f: %s\n", checked,
+                            s.judgement.verdict == jr::Verdict::OnTime  ? "on time"
+                            : s.judgement.verdict == jr::Verdict::Early ? "early"
+                                                                        : "late");
         }
     }
     if (trace) trace_update(m, fighter, buttons, stick);
@@ -483,11 +590,13 @@ Shown copy_shown() {
 
 std::string whole_ms(float ms) { return std::to_string(static_cast<int>(std::lround(ms))); }
 
-// A piece of a line: text in a colour, or the Bravery button's box.
+// A piece of a line: text in a colour, or a button's box (Bravery's, Circle,
+// or HP's, Square).
+enum class Button { None, Circle, Square };
 struct Piece {
     std::string text;
     ImU32 colour = 0;
-    bool button = false;
+    Button button = Button::None;
 };
 using Line = std::vector<Piece>;
 
@@ -506,15 +615,17 @@ ImU32 verdict_colour(jr::Verdict v) {
     return kWhite;
 }
 
-Piece text(std::string s, ImU32 colour = kWhite) { return Piece{std::move(s), colour, false}; }
+Piece text(std::string s, ImU32 colour = kWhite) { return Piece{std::move(s), colour, Button::None}; }
+Piece box(Button b) { return Piece{"", kWhite, b}; }
 
-// The Bravery button (the PSP's circle) as the game's prompts name it:
-// a letter in a box, or "" for the circle symbol (drawn as a shape).
-std::string bravery_name() {
+// A PSP button (circle or square) as the game's prompts name it: a letter in
+// a box, or "" for the PSP's symbol (drawn as a shape).
+std::string button_name(Button b) {
     namespace pki = portablekit::input;
     const pki::ButtonPrompts prompts = current_button_prompts();
+    const pki::FaceButton which = b == Button::Square ? prompts.square : prompts.circle;
     const auto face = [&](const char *south, const char *east, const char *west, const char *north) {
-        switch (prompts.circle) {
+        switch (which) {
         case pki::FaceButton::South: return std::string(south);
         case pki::FaceButton::East: return std::string(east);
         case pki::FaceButton::West: return std::string(west);
@@ -526,20 +637,23 @@ std::string bravery_name() {
     case pki::PromptStyle::Xbox: return face("A", "B", "X", "Y");
     case pki::PromptStyle::Nintendo: return face("B", "A", "Y", "X");
     case pki::PromptStyle::Keyboard: {
-        const pki::Binding key = portablekit::settings::current().bindings[static_cast<std::size_t>(pki::Action::Circle)][0];
+        const pki::Action action = b == Button::Square ? pki::Action::Square : pki::Action::Circle;
+        const pki::Binding key = portablekit::settings::current().bindings[static_cast<std::size_t>(action)][0];
         return key == pki::kNone ? std::string() : pki::name(key);
     }
     default: return std::string();
     }
 }
 
-// The live counter's time and verdict: where a press made now would count,
-// or, once the player pressed during this hit, where that press counted.
-std::pair<float, jr::Verdict> live_counter(const Shown &s, std::chrono::steady_clock::time_point now) {
-    if (s.stopped) return {s.stopped_ms, s.stopped_verdict};
+// A live counter's time and verdict: where a press made now would count
+// against `window`, or, once the player pressed during this hit, where that
+// press counted.
+std::pair<float, jr::Verdict> live_counter(const Shown &s, std::chrono::steady_clock::time_point now, bool stopped,
+                                           float stopped_ms, jr::Verdict stopped_verdict, jr::Window window) {
+    if (stopped) return {stopped_ms, stopped_verdict};
     const float since = std::chrono::duration<float, std::milli>(now - s.read_at).count() / s.read_interval_ms;
     const float frame = jr::live_frame(s.frame, s.step, since, s.moving);
-    return {jr::ms(frame), jr::judge(frame, s.window_frames).verdict};
+    return {jr::ms(frame), jr::judge(frame, window).verdict};
 }
 
 // The lines to show, the top one first; empty: nothing. The aim has the live
@@ -548,31 +662,43 @@ std::vector<Line> guide_lines(const Shown &s) {
     std::vector<Line> lines;
     if (!s.jecht) return lines;
     const auto now = std::chrono::steady_clock::now();
-    if (s.window) {
+    if (s.square_turn) {
+        // The HP link after two strong hits.
+        Line l{text("Press "), box(Button::Square), text(" at "),
+               text(whole_ms(jr::ms(s.square_frames.begin)) + "-" + whole_ms(jr::ms(s.square_frames.end)) + " ms",
+                    kGreen)};
+        const auto [ms, verdict] = live_counter(s, now, s.square_stopped, s.square_stopped_ms, s.square_stopped_verdict,
+                                                s.square_frames);
+        l.push_back(text("    "));
+        l.push_back(text(whole_ms(ms) + " ms", verdict_colour(verdict)));
+        lines.push_back(std::move(l));
+    } else if (s.window) {
         if (s.missed) {
             lines.push_back(Line{text("Missed", kRed), text(": no follow-up")});
         } else {
-            Line l{text("Press "), Piece{"", kWhite, true}, text(" at "),
+            Line l{text("Press "), box(Button::Circle), text(" at "),
                    text(whole_ms(s.window_ms.begin) + "-" + whole_ms(s.window_ms.end) + " ms", kGreen)};
-            const auto [ms, verdict] = live_counter(s, now);
+            const auto [ms, verdict] = live_counter(s, now, s.stopped, s.stopped_ms, s.stopped_verdict, s.window_frames);
             l.push_back(text("    "));
             l.push_back(text(whole_ms(ms) + " ms", verdict_colour(verdict)));
             lines.push_back(std::move(l));
         }
     }
     if (s.verdict && now < s.verdict_until) {
-        const ImU32 colour = verdict_colour(s.judgement.verdict);
-        switch (s.judgement.verdict) {
-        case jr::Verdict::OnTime:
-            lines.push_back(Line{text(whole_ms(s.press_ms) + " ms: "), text("on time", colour)});
-            break;
-        case jr::Verdict::Early:
-            lines.push_back(Line{text(whole_ms(s.press_ms) + " ms: "), text(whole_ms(s.judgement.ms_off) + " ms early", colour)});
-            break;
-        case jr::Verdict::Late:
-            lines.push_back(Line{text(whole_ms(s.press_ms) + " ms: "), text(whole_ms(s.judgement.ms_off) + " ms late", colour)});
-            break;
+        // Square's verdicts start with its button, to tell them from Circle's.
+        Line l;
+        if (s.press == Shown::Press::Square) {
+            l.push_back(box(Button::Square));
+            l.push_back(text(" "));
         }
+        const ImU32 colour = verdict_colour(s.judgement.verdict);
+        l.push_back(text(whole_ms(s.press_ms) + " ms: "));
+        switch (s.judgement.verdict) {
+        case jr::Verdict::OnTime: l.push_back(text("on time", colour)); break;
+        case jr::Verdict::Early: l.push_back(text(whole_ms(s.judgement.ms_off) + " ms early", colour)); break;
+        case jr::Verdict::Late: l.push_back(text(whole_ms(s.judgement.ms_off) + " ms late", colour)); break;
+        }
+        lines.push_back(std::move(l));
     }
     return lines;
 }
@@ -596,7 +722,8 @@ void guide_draw() {
     ImFont *font = portablekit::ui::game_text_font();
     const float size = kGuideTextSize * sy;
     const float outline = std::max(1.0f, 0.8f * sy);
-    const std::string button = bravery_name();
+    const std::string circle_name = button_name(Button::Circle);
+    const std::string square_name = button_name(Button::Square);
 
     // Ours go under the game's lines, or in the first row.
     float rule = now.guide_bottom > 0.0f ? now.guide_bottom + kGuideStep : kGuideFirst;
@@ -605,17 +732,23 @@ void guide_draw() {
         float x = picture.left + kGuideTextX * sx;
         const float top = at(0.0f, middle).y - size * 0.5f;
         for (const Piece &piece : line) {
-            if (piece.button) {
-                // The game's button box: grey, a light edge, the name or a circle.
+            if (piece.button != Button::None) {
+                // The game's button box: grey, a light edge, the name or the
+                // PSP's symbol (a red circle, a pink square).
+                const std::string &button = piece.button == Button::Square ? square_name : circle_name;
                 const float h = size * 0.95f;
                 const float label = button.empty() ? 0.0f : font->CalcTextSizeA(size * 0.8f, 1.0e9f, 0.0f, button.c_str()).x;
                 const float w = std::max(h, label + size * 0.45f);
                 const ImVec2 a(x, top + (size - h) * 0.5f), b(x + w, top + (size + h) * 0.5f);
                 draw->AddRectFilled(a, b, IM_COL32(70, 72, 90, 235), h * 0.22f);
                 draw->AddRect(a, b, IM_COL32(220, 222, 235, 255), h * 0.22f, 0, std::max(1.0f, 0.35f * sy));
-                if (button.empty()) {
-                    draw->AddCircle(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), h * 0.28f, IM_COL32(255, 120, 130, 255), 24,
-                                    std::max(1.5f, 0.6f * sy));
+                const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+                if (button.empty() && piece.button == Button::Square) {
+                    const float r = h * 0.24f;
+                    draw->AddRect(ImVec2(mid.x - r, mid.y - r), ImVec2(mid.x + r, mid.y + r), IM_COL32(255, 140, 215, 255),
+                                  0.0f, 0, std::max(1.5f, 0.6f * sy));
+                } else if (button.empty()) {
+                    draw->AddCircle(mid, h * 0.28f, IM_COL32(255, 120, 130, 255), 24, std::max(1.5f, 0.6f * sy));
                 } else {
                     const ImVec2 t(x + (w - label) * 0.5f, top + size * 0.1f);
                     draw->AddText(font, size * 0.8f, t, kWhite, button.c_str());

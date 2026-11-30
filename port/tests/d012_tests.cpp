@@ -2939,6 +2939,68 @@ void test_jecht_timing() {
                jt::judge(jt::live_frame(22, 2, 0.4f, true), ground).verdict == jt::Verdict::OnTime &&
                jt::judge(jt::live_frame(22, 2, 0.6f, true), ground).verdict == jt::Verdict::Late,
            "jecht: the live counter's colour against the window");
+
+    // Square, the HP link: the ranged events of Jecht's Rush hits as the disc
+    // has them (obj/p_ten200.objx tracks 44, the ground weak punch; 46,
+    // LAND_MIDDLE_2 and _3; 48, LAND_HIGH and AIR_HIGH; 49, LAND_HIGH_UP; 53,
+    // AIR_HIGH_DOWN), a hit window of each variant shown. Only the finishers,
+    // the hit after two strong ones, have an HP link window (event 0x37); the
+    // trials saw HIGH link from 42 to 50 and HIGH_UP at 60.
+    const auto ev = [](std::uint16_t start, std::uint16_t end, std::uint8_t type, std::initializer_list<std::uint32_t> args,
+                       std::uint8_t variant = 0) {
+        jt::RangedEvent e;
+        e.start = start;
+        e.end = end;
+        e.type = type;
+        e.variant = variant;
+        std::size_t i = 0;
+        for (const std::uint32_t a : args)
+            if (i < 4) e.args[i++] = a;
+        return e;
+    };
+    const std::vector<jt::RangedEvent> ground_weak = {
+        ev(2, 14, 0x00, {1072, 9}, 1),   ev(48, 56, 0x00, {1073, 10}, 1), ev(2, 14, 0x00, {1074, 45}, 2),
+        ev(48, 56, 0x00, {1177, 10}, 2), ev(8, 38, 0x01, {0}),            ev(76, 0xFFFF, 0x1E, {1, 0, 0, 0}),
+        ev(34, 48, 0x59, {}),            ev(76, 0xFFFF, 0x28, {}),        ev(36, 48, 0x7A, {1, 0, 1, 1}),
+    };
+    const std::vector<jt::RangedEvent> middle = {
+        ev(6, 24, 0x00, {1078, 11}), ev(22, 28, 0x00, {1079, 13}), ev(68, 76, 0x00, {1115, 12}), ev(26, 56, 0x01, {0}),
+        ev(90, 0xFFFF, 0x20, {1115}), ev(48, 68, 0x59, {}),         ev(96, 0xFFFF, 0x28, {}),
+    };
+    const std::vector<jt::RangedEvent> high = {
+        ev(14, 38, 0x00, {1083, 26}), ev(36, 42, 0x00, {1084, 27}), ev(72, 80, 0x00, {1116, 16}), ev(42, 50, 0x37, {}),
+        ev(80, 0xFFFF, 0x22, {}),     ev(62, 72, 0x59, {}),         ev(100, 0xFFFF, 0x28, {}),    ev(0, 42, 0x4C, {}),
+    };
+    const std::vector<jt::RangedEvent> high_up = {
+        ev(50, 74, 0x00, {1087, 20}), ev(94, 106, 0x00, {1143, 26}), ev(56, 66, 0x37, {}), ev(76, 94, 0x59, {}),
+        ev(126, 0xFFFF, 0x28, {}),
+    };
+    const std::vector<jt::RangedEvent> air_high_down = {ev(34, 44, 0x37, {}), ev(54, 68, 0x59, {}), ev(106, 0xFFFF, 0x28, {})};
+    expect(jt::square_window(high, 1) == jt::Window{42, 50} && jt::square_window(high_up, 1) == jt::Window{56, 66} &&
+               jt::square_window(air_high_down, 1) == jt::Window{34, 44},
+           "jecht: Square links an HP attack at 42-50 of HIGH, 56-66 of HIGH_UP, 34-44 of AIR_HIGH_DOWN");
+    expect(!jt::square_window(ground_weak, 1) && !jt::square_window(ground_weak, 3) && !jt::square_window(middle, 1),
+           "jecht: no Square line during a weak hit or the middle strong hit");
+    const std::vector<jt::RangedEvent> by_variant = {ev(80, 90, 0x37, {}), ev(50, 60, 0x37, {}, 2)};
+    jt::RangedEvent moded = ev(40, 50, 0x37, {});
+    moded.mode = 2;
+    expect(jt::square_window(by_variant, 1) == jt::Window{80, 90} && jt::square_window(by_variant, 2) == jt::Window{50, 60} &&
+               jt::square_window(std::vector<jt::RangedEvent>{moded}, 1) == std::nullopt,
+           "jecht: the earliest window of the motion's variant; one that asks for a mode left out");
+    const jt::Window sq{42, 50};
+    expect(jt::judge(40, sq).verdict == jt::Verdict::Early && std::abs(jt::judge(40, sq).ms_off - 33.33f) < 0.1f &&
+               jt::judge(42, sq).verdict == jt::Verdict::OnTime && jt::judge(48, sq).verdict == jt::Verdict::OnTime &&
+               jt::judge(50, sq).verdict == jt::Verdict::Late && std::abs(jt::ms(42) - 700.0f) < 0.1f &&
+               std::abs(jt::ms(50) - 833.33f) < 0.1f,
+           "jecht: a Square press judged: early before 42, on time to 50, late from 50 (the trials: 40 no, 42-48 yes, 50 no)");
+    expect(jt::judge(jt::live_frame(38, 2, 0.4f, true), sq).verdict == jt::Verdict::Early &&
+               jt::judge(jt::live_frame(38, 2, 0.6f, true), sq).verdict == jt::Verdict::OnTime &&
+               jt::judge(jt::live_frame(46, 2, 0.6f, true), sq).verdict == jt::Verdict::Late,
+           "jecht: the Square counter green from 42, red from 50");
+    const std::optional<jt::Window> circle = jt::Window{20, 26};
+    expect(!jt::square_turn(circle, sq, 24) && jt::square_turn(circle, sq, 26) && jt::square_turn(std::nullopt, sq, 0) &&
+               !jt::square_turn(circle, std::nullopt, 60),
+           "jecht: the line turns to Square once Circle's window has gone by, or at once in a finisher");
 }
 
 void test_skill_pages() {
