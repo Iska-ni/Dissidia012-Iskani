@@ -1,0 +1,31 @@
+From ca5a1b2d89bc84154a3923ebaa76c61ce0ebbcd0 Mon Sep 17 00:00:00 2001
+From: Dissidia012 port <noreply@example.com>
+Date: Fri, 4 Dec 2026 02:22:51 +0000
+Subject: [PATCH] Android: write the log with both streams appending
+
+stdout, opened for writing, kept an offset of its own, so each line it wrote
+went over what stderr had appended (the errors). Both streams append now.
+---
+ host/platform/android_app.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/host/platform/android_app.cpp b/host/platform/android_app.cpp
+index 651decd..108d077 100644
+--- a/host/platform/android_app.cpp
++++ b/host/platform/android_app.cpp
+@@ -58,7 +58,11 @@ void redirect_output() {
+     // The previous run's log survives one start, for reporting a crash.
+     std::rename(log.c_str(),
+                 (std::string(storage) + "/" + portablekit::game().app_name + "-previous.log").c_str());
+-    if (std::freopen(log.c_str(), "w", stdout) != nullptr) std::setvbuf(stdout, nullptr, _IOLBF, 0);
++    // Both streams append to the file. stdout opened for writing had an offset
++    // of its own, and what stderr appended (the errors) was written over by
++    // the next line of stdout.
++    if (std::FILE *fresh = std::fopen(log.c_str(), "w")) std::fclose(fresh);
++    if (std::freopen(log.c_str(), "a", stdout) != nullptr) std::setvbuf(stdout, nullptr, _IOLBF, 0);
+     if (std::freopen(log.c_str(), "a", stderr) != nullptr) std::setvbuf(stderr, nullptr, _IONBF, 0);
+ }
+ 
+-- 
+2.43.0
+
