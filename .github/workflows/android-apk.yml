@@ -1,0 +1,185 @@
+name: Build Android APK
+
+# Put this file at .github/workflows/android-apk.yml in your repo.
+# Run it from the Actions tab: "Build Android APK" -> "Run workflow".
+#
+# It runs the repo's own tools/port/android_build.sh --player, the build that
+# makes the player's app (no game code inside; the phone compiles the game's
+# code from your own ISO on first start).
+#
+# Job 1 builds the on-phone compiler (clang + lld + sysroot) from LLVM source
+# with tools/port/android_runtime.sh and android_compiler.sh. That is slow
+# (an hour or more), so it is cached; later runs skip it.
+# Job 2 builds the APK and uploads it as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_id:
+        description: "Optional app id (empty = io.github.vcking101.dissidia012). A different id installs beside another copy of the app."
+        required: false
+        default: ""
+
+env:
+  WORK: /home/runner/d012-android
+  SOURCES: /home/runner/d012-linux/sources
+  HOSTTOOLS: /home/runner/d012-linux/hosttools/bin
+  # PortableKit commit the repo's patches apply to (tools/port/setup/portablekit.py)
+  PORTABLEKIT_BASE: 33800c4060c53f3233e08f8ab2cc4590a0872063
+
+jobs:
+  toolchain:
+    name: Phone compiler (cached)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WORK }}/rt/out
+          key: d012-android-rt-${{ hashFiles('tools/port/android_runtime.sh', 'tools/port/android_compiler.sh') }}
+
+      - name: Free disk space
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Install packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git python3 curl xz-utils zip unzip ninja-build pkg-config
+
+      - name: Build Android runtime (bionic stubs, libc++, builtins)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash tools/port/android_runtime.sh
+
+      - name: Build clang and lld for the phone
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash tools/port/android_compiler.sh --jobs "$(nproc)"
+
+      - name: Show what was made
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: du -sh "$WORK/rt/out"/*
+
+  apk:
+    name: Build APK
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git python3 curl xz-utils zip unzip make ninja-build glslang-tools pkg-config
+
+      - name: Restore phone compiler
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.WORK }}/rt/out
+          key: d012-android-rt-${{ hashFiles('tools/port/android_runtime.sh', 'tools/port/android_compiler.sh') }}
+          fail-on-cache-miss: true
+
+      - name: PortableKit (base commit + this repo's patches)
+        run: |
+          set -euo pipefail
+          kit="$GITHUB_WORKSPACE/tools/local/port/PortableKit"
+          mkdir -p "$(dirname "$kit")"
+          git clone --quiet https://github.com/TeamGDB/PortableKit.git "$kit"
+          cd "$kit"
+          git checkout --quiet --detach "$PORTABLEKIT_BASE"
+          git -c core.autocrlf=false -c user.name=ci -c user.email=ci@invalid \
+            am --quiet --committer-date-is-author-date "$GITHUB_WORKSPACE"/port/portablekit-patches/*.patch
+          git log --oneline -3
+
+      - name: Android SDK, NDK, JDK, zip (where android_build.sh looks)
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" || true
+          ndk=""
+          for d in "$ANDROID_HOME/ndk/28.2.13676358" "${ANDROID_NDK_LATEST_HOME:-}"; do
+            if [ -n "$d" ] && [ -f "$d/build/cmake/android.toolchain.cmake" ]; then ndk="$d"; break; fi
+          done
+          [ -n "$ndk" ] || { echo "no NDK r28+ found"; exit 1; }
+          echo "NDK: $ndk"
+          mkdir -p "$WORK/tools/usr/bin"
+          ln -sfn "$ndk" "$WORK/ndk"
+          ln -sfn "$ANDROID_HOME" "$WORK/sdk"
+          ln -sfn "$JAVA_HOME" "$WORK/jdk"
+          ln -sf /usr/bin/zip "$WORK/tools/usr/bin/zip"
+          ln -sf /usr/bin/unzip "$WORK/tools/usr/bin/unzip"
+
+      - name: Host tools (cmake, ninja, glslangValidator)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOSTTOOLS"
+          for t in cmake ninja glslangValidator; do
+            ln -sf "$(command -v "$t")" "$HOSTTOOLS/$t"
+          done
+
+      - name: Pinned sources (SDL3, CJK font)
+        run: |
+          set -euo pipefail
+          kit="$GITHUB_WORKSPACE/tools/local/port/PortableKit"
+          # shellcheck source=/dev/null
+          source "$kit/packaging/sources.sh"
+          mkdir -p "$SOURCES"
+          fetch() {
+            local target="$SOURCES/$1"
+            if [[ -f "$target" ]] && echo "$3  $target" | sha256sum -c --status; then return; fi
+            curl -fsSL -o "$target.part" "$2"
+            echo "$3  $target.part" | sha256sum -c --status || { echo "bad SHA-256: $2" >&2; exit 1; }
+            mv "$target.part" "$target"
+          }
+          fetch "SDL3-$SDL3_VERSION.tar.gz" "$SDL3_URL" "$SDL3_SHA256"
+          fetch NotoSansCJKjp-Regular.otf "$NOTO_CJK_URL" "$NOTO_CJK_SHA256"
+          fetch NotoSansCJK-LICENSE.txt "$NOTO_CJK_LICENSE_URL" "$NOTO_CJK_LICENSE_SHA256"
+          ls -la "$SOURCES"
+
+      - name: Build the player APK
+        env:
+          D012_APP_ID_PLAYER: ${{ inputs.app_id }}
+          D012_ANDROID_WORK: ${{ env.WORK }}
+          D012_HOSTTOOLS: ${{ env.HOSTTOOLS }}
+          D012_SOURCES: ${{ env.SOURCES }}
+        run: bash tools/port/android_build.sh --player --jobs "$(nproc)"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dissidia012-android-arm64
+          path: ${{ env.WORK }}/dist/Dissidia012.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ${{ env.WORK }}/configure.log
+            ${{ env.WORK }}/build.log
+          if-no-files-found: ignore
+          retention-days: 14
