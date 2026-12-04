@@ -1,0 +1,39 @@
+From 4bb4ea4d06545077ee265a9f7e70fb151abd1bc8 Mon Sep 17 00:00:00 2001
+From: Dissidia012 port <noreply@example.com>
+Date: Fri, 4 Dec 2026 01:42:15 +0000
+Subject: [PATCH] Android: leave the last run's log in the shared Dissidia
+ folder
+
+The app's own storage is out of a file manager's reach. At the start of a
+run, the log of the run before is copied to /storage/emulated/0/Dissidia
+(<app name>-last-run.log) when the app may write there.
+---
+ host/platform/android_app.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/host/platform/android_app.cpp b/host/platform/android_app.cpp
+index f5c6539..651decd 100644
+--- a/host/platform/android_app.cpp
++++ b/host/platform/android_app.cpp
+@@ -43,6 +43,18 @@ void redirect_output() {
+     const char *storage = SDL_GetAndroidInternalStoragePath();
+     if (storage == nullptr) return;
+     const std::string log = std::string(storage) + "/" + portablekit::game().app_name + ".log";
++    // The last run's log, copied to the shared Dissidia folder when the app may
++    // write there, so it can be found with a file manager and sent with a report.
++    {
++        std::error_code ec;
++        const std::filesystem::path shared = "/storage/emulated/0/Dissidia";
++        if (std::filesystem::is_regular_file(log, ec)) {
++            std::filesystem::create_directories(shared, ec);
++            if (!ec)
++                std::filesystem::copy_file(log, shared / (std::string(portablekit::game().app_name) + "-last-run.log"),
++                                           std::filesystem::copy_options::overwrite_existing, ec);
++        }
++    }
+     // The previous run's log survives one start, for reporting a crash.
+     std::rename(log.c_str(),
+                 (std::string(storage) + "/" + portablekit::game().app_name + "-previous.log").c_str());
+-- 
+2.43.0
+
