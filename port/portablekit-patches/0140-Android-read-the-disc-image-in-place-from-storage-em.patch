@@ -1,0 +1,430 @@
+From 73f45608b3b2a414d0ac26aac999b3b20b975e2b Mon Sep 17 00:00:00 2001
+From: Dissidia012 port <noreply@example.com>
+Date: Thu, 3 Dec 2026 18:22:15 +0000
+Subject: [PATCH] Android: read the disc image in place from
+ /storage/emulated/0/Dissidia
+
+The setup no longer copies the disc image into the app's storage. It asks
+once for "All files access" (MANAGE_EXTERNAL_STORAGE), creates
+/storage/emulated/0/Dissidia if it is missing, and uses the .iso found there
+where it is (ImageStorage::InPlace), after the usual checks. When the access
+is refused or no image is there yet, it says so and offers to try again.
+
+The file picker and copy_image_document() stay for a content:// document
+that reaches the installer another way.
+---
+ host/install/installer.cpp                    | 34 ++++++++++
+ host/install/installer.hpp                    |  9 +++
+ host/install/installer_dialogs.cpp            | 43 ++++++++-----
+ host/platform/android_jni.cpp                 | 20 ++++++
+ host/platform/android_jni.hpp                 |  6 ++
+ host/ui/setup_screens.cpp                     | 45 +++++++------
+ packaging/android/AndroidManifest.xml         |  3 +
+ .../teamgdb/portablekit/GameActivity.java     | 63 +++++++++++++++++++
+ 8 files changed, 182 insertions(+), 41 deletions(-)
+
+diff --git a/host/install/installer.cpp b/host/install/installer.cpp
+index aad82f9..0659ad7 100644
+--- a/host/install/installer.cpp
++++ b/host/install/installer.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cctype>
+ #include <cstdlib>
+ #include <cstring>
+ #include <fstream>
+@@ -371,6 +372,39 @@ std::filesystem::path copy_image_document(const std::string &uri, const std::fil
+ }
+ #endif
+ 
++#if defined(PORTABLEKIT_ANDROID_APP)
++std::filesystem::path find_shared_image() {
++    const std::filesystem::path folder = kSharedImageFolder;
++    const std::string where = path_to_utf8(folder);
++    const std::string project = portablekit::game().project_name;
++    if (!android::has_storage_access() && !android::request_storage_access())
++        throw InstallError(project + " needs \"All files access\" to read the disc image from " + where +
++                           ". Turn it on for " + project +
++                           " in Android's settings (Android 11 or later), then try again.");
++    std::error_code ec;
++    std::filesystem::create_directories(folder, ec);
++    if (ec) throw InstallError("Could not create the folder " + where + ": " + ec.message() + ".");
++    std::vector<std::filesystem::path> images;
++    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code entry_ec;
++        if (!it->is_regular_file(entry_ec)) continue;
++        std::string extension = path_to_utf8(it->path().extension());
++        std::transform(extension.begin(), extension.end(), extension.begin(),
++                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++        if (extension == ".iso") images.push_back(it->path());
++    }
++    if (ec) throw InstallError("Could not read the folder " + where + ": " + ec.message() + ".");
++    if (images.empty())
++        throw InstallError("Put your disc image of " + std::string(portablekit::game().game_title) + " (" +
++                           portablekit::supported_discs_display() + "), as an .iso file, in the folder " + where +
++                           ", then try again. " + project + " reads it there; nothing is copied.");
++    std::sort(images.begin(), images.end());
++    for (const auto &image : images)
++        if (disc_id_of(image)) return image;
++    return images.front();
++}
++#endif
++
+ void InstallerUi::run_task(const std::string &, const std::function<void()> &work, const std::string &) { work(); }
+ 
+ bool run_installer(InstallerUi &ui, const std::filesystem::path &data_dir) {
+diff --git a/host/install/installer.hpp b/host/install/installer.hpp
+index 159c6a2..6a7c95d 100644
+--- a/host/install/installer.hpp
++++ b/host/install/installer.hpp
+@@ -72,6 +72,15 @@ void install(const std::filesystem::path &image, ImageStorage storage, const std
+ // the system's file picker or another app) rather than a file. A document can
+ // only be read through a file descriptor, never opened by its name.
+ [[nodiscard]] bool is_document_uri(const std::filesystem::path &image);
++// The folder the player keeps the disc image in on Android. The image is
++// read from there where it is: nothing is copied.
++inline constexpr const char *kSharedImageFolder = "/storage/emulated/0/Dissidia";
++// Makes sure the app may read the shared storage (asking the player once),
++// creates kSharedImageFolder if it is missing and returns the .iso in it. A
++// folder with several images gives the one with a supported disc id first.
++// Throws InstallError, its message naming the folder, when access is refused
++// or no image is there yet.
++[[nodiscard]] std::filesystem::path find_shared_image();
+ // Copies such a document into data_dir as the copied image (kCopiedImageFile)
+ // and returns where it is. Throws InstallError, or InstallCancelled from
+ // progress; a partial copy is removed.
+diff --git a/host/install/installer_dialogs.cpp b/host/install/installer_dialogs.cpp
+index d691458..6a6d92d 100644
+--- a/host/install/installer_dialogs.cpp
++++ b/host/install/installer_dialogs.cpp
+@@ -67,9 +67,10 @@ public:
+         const std::string text = std::string(portablekit::game().project_name) + " needs your own copy of " +
+                                  portablekit::game().game_title + " (" + portablekit::supported_discs_display() +
+                                  ") as a disc image (.iso).\n\n"
+-                                 "Choose the image next, in Android's file picker. " +
++                                 "Put the image in the folder " + kSharedImageFolder + ", which " +
+                                  portablekit::game().project_name +
+-                                 " copies it into its own storage, checks it and prepares the game from it.";
++                                 " creates for you. It reads the image there without copying it, so it must stay "
++                                 "in that folder, and needs Android's \"All files access\", which it asks for once.";
+ #else
+         std::string text = std::string(portablekit::game().project_name) + " needs your own copy of " + portablekit::game().game_title + " (" + portablekit::supported_discs_display() +
+                            ") as a disc image (.iso).\n\n"
+@@ -83,23 +84,28 @@ public:
+ #endif
+ #endif
+         return ask(SDL_MESSAGEBOX_INFORMATION, kTitle, text,
++#if defined(PORTABLEKIT_ANDROID_APP)
++                   {{1, "Continue", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT},
++#else
+                    {{1, "Choose image...", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT},
++#endif
+                     {0, "Quit", SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT}}) == 1;
+     }
+ 
+     std::optional<std::filesystem::path> choose_image() override {
+ #if defined(PORTABLEKIT_ANDROID_APP)
+-        // Android's picker gives a content:// document, not a file;
+-        // run_installer() copies it into the data folder before checking it.
+-        const std::optional<std::string> uri = android::pick_document();
+-        if (!uri) return std::nullopt;
+-        std::cout << "[setup] picked " << *uri << std::endl;
+-        ask(SDL_MESSAGEBOX_INFORMATION, kTitle,
+-            std::string(portablekit::game().project_name) +
+-                " copies the disc image into its own storage now. This takes a minute or two, and nothing moves "
+-                "on the screen until it is done.",
+-            {{0, "OK", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT}});
+-        return path_from_utf8(*uri);
++        // The image is read where the player keeps it, in the shared
++        // Dissidia folder (made here if it is missing), and is not copied.
++        for (;;) {
++            try {
++                const std::filesystem::path image = find_shared_image();
++                std::cout << "[setup] using " << path_to_utf8(image) << std::endl;
++                return image;
++            } catch (const InstallError &e) {
++                std::cerr << "Setup: " << e.what() << "\n";
++                if (!offer_retry(e.what())) return std::nullopt;
++            }
++        }
+ #endif
+         struct Pick {
+             std::mutex mutex;
+@@ -136,12 +142,11 @@ public:
+     std::optional<ImageStorage> choose_storage(const std::filesystem::path &image, const ImageInfo &info,
+                                                const std::filesystem::path &data_dir) override {
+ #if defined(PORTABLEKIT_ANDROID_APP)
+-        // Already copied into the data folder; an app cannot keep reading a
+-        // file elsewhere.
+-        (void)image;
++        // The image stays in the shared folder; a document from elsewhere is
++        // already copied into the data folder.
+         (void)info;
+         (void)data_dir;
+-        return ImageStorage::Copy;
++        return is_document_uri(image) ? ImageStorage::Copy : ImageStorage::InPlace;
+ #endif
+         const std::uint64_t tenths = (info.size_bytes + 50'000'000u) / 100'000'000u;
+         const std::string size = std::to_string(tenths / 10u) + "." + std::to_string(tenths % 10u) + " GB";
+@@ -170,7 +175,11 @@ public:
+ 
+     bool offer_retry(const std::string &message) override {
+         return ask(SDL_MESSAGEBOX_ERROR, kTitle, message,
++#if defined(PORTABLEKIT_ANDROID_APP)
++                   {{1, "Try again", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT},
++#else
+                    {{1, "Choose another image...", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT},
++#endif
+                     {0, "Quit", SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT}}) == 1;
+     }
+ 
+diff --git a/host/platform/android_jni.cpp b/host/platform/android_jni.cpp
+index b5fabbf..fba35f8 100644
+--- a/host/platform/android_jni.cpp
++++ b/host/platform/android_jni.cpp
+@@ -100,6 +100,26 @@ std::optional<std::string> pick_document() {
+     return call.text(result);
+ }
+ 
++bool has_storage_access() {
++    Call call;
++    if (!call.ok()) return false;
++    jmethodID id = call.method("hasStorageAccess", "()Z");
++    if (id == nullptr) return false;
++    const jboolean granted = call.env->CallStaticBooleanMethod(call.type, id);
++    if (call.failed()) return false;
++    return granted == JNI_TRUE;
++}
++
++bool request_storage_access() {
++    Call call;
++    if (!call.ok()) return false;
++    jmethodID id = call.method("requestStorageAccess", "()Z");
++    if (id == nullptr) return false;
++    const jboolean granted = call.env->CallStaticBooleanMethod(call.type, id);
++    if (call.failed()) return false;
++    return granted == JNI_TRUE;
++}
++
+ std::string tree_root(const std::string &tree_uri) {
+     Call call;
+     if (!call.ok()) return {};
+diff --git a/host/platform/android_jni.hpp b/host/platform/android_jni.hpp
+index 6d3ebfe..c009733 100644
+--- a/host/platform/android_jni.hpp
++++ b/host/platform/android_jni.hpp
+@@ -29,6 +29,12 @@ void relaunch();
+ [[nodiscard]] std::optional<std::string> pick_folder();
+ // A file the player picks to read, as a document URI; nothing when cancelled.
+ [[nodiscard]] std::optional<std::string> pick_document();
++// Whether the app holds "All files access", which lets it read a file on the
++// shared storage by its path.
++[[nodiscard]] bool has_storage_access();
++// Opens Android's "All files access" switch for the app and blocks until the
++// player comes back; whether the access is granted now.
++[[nodiscard]] bool request_storage_access();
+ // The document standing for a picked tree's folder itself.
+ [[nodiscard]] std::string tree_root(const std::string &tree_uri);
+ 
+diff --git a/host/ui/setup_screens.cpp b/host/ui/setup_screens.cpp
+index eb35d98..dd9534f 100644
+--- a/host/ui/setup_screens.cpp
++++ b/host/ui/setup_screens.cpp
+@@ -110,10 +110,10 @@ bool SetupScreens::introduce(const fs::path &data_dir) {
+                       portablekit::supported_discs_display() + ", as an .iso file: the PlayStation 3 release carries it.");
+             ImGui::Dummy({0.0f, font() * 0.4f});
+ #if defined(PORTABLEKIT_ANDROID_APP)
+-            paragraph(std::string("Choose the image next, in Android's file picker. ") + portablekit::game().project_name + " copies it into its own storage (an "
+-                      "app cannot keep reading a file elsewhere), checks that it is the right release and prepares "
+-                      "the game from it. The copy needs as much free space as the image takes; once it is made, the "
+-                      "original can be deleted. Nothing is downloaded.",
++            paragraph(std::string(portablekit::game().project_name) + " reads the image from the " + install::kSharedImageFolder +
++                      " folder, which it creates for you: put the .iso there. It needs Android's \"All files access\" "
++                      "for that, which it asks for once. It checks that the image is the right release and prepares "
++                      "the game from it, without copying the image: it must stay in that folder. Nothing is downloaded.",
+                       colors::kTextDim);
+ #else
+             paragraph(std::string("Choose the image next. ") + portablekit::game().project_name + " checks that it is the right release, prepares the game from it "
+@@ -148,22 +148,12 @@ bool SetupScreens::introduce(const fs::path &data_dir) {
+ #if defined(PORTABLEKIT_ANDROID_APP)
+ std::optional<fs::path> SetupScreens::choose_image() {
+     for (;;) {
+-        const std::optional<std::string> uri = android::pick_document();
+-        if (!uri) return std::nullopt;
+-        std::cout << "[setup] picked " << *uri << std::endl;
+-        // The picked image is a content:// document, readable only through a
+-        // file descriptor, so it is copied into the data folder, with
+-        // progress, before it is checked. It cannot be used where it is.
++        // The image is read where the player keeps it, in the shared
++        // Dissidia folder (made here if it is missing), and is not copied.
+         try {
+-            fs::path copied;
+-            run_task("Copying the disc image", [&] {
+-                copied = install::copy_image_document(*uri, data_dir_,
+-                                                      [this](const std::string &stage, std::uint64_t done,
+-                                                             std::uint64_t total) { progress(stage, done, total); });
+-            });
+-            return copied;
+-        } catch (const install::InstallCancelled &) {
+-            return std::nullopt;
++            const fs::path image = install::find_shared_image();
++            std::cout << "[setup] using " << image.string() << std::endl;
++            return image;
+         } catch (const install::InstallError &e) {
+             std::cerr << "Setup: " << e.what() << "\n";
+             if (!offer_retry(e.what())) return std::nullopt;
+@@ -216,11 +206,11 @@ std::optional<install::ImageStorage> SetupScreens::choose_storage(const fs::path
+                                                                   const install::ImageInfo &info,
+                                                                   const fs::path &data_dir) {
+ #if defined(PORTABLEKIT_ANDROID_APP)
+-    // Already copied into the data folder by choose_image().
+-    (void)image;
++    // The image stays in the shared folder; a document from elsewhere is
++    // already copied into the data folder.
+     (void)info;
+     (void)data_dir;
+-    return install::ImageStorage::Copy;
++    return install::is_document_uri(image) ? install::ImageStorage::Copy : install::ImageStorage::InPlace;
+ #endif
+     Layer &layer = Layer::get();
+     const std::uint64_t needed = install::space_needed_to_copy(info);
+@@ -372,6 +362,12 @@ void SetupScreens::progress(const std::string &stage, std::uint64_t done, std::u
+ bool SetupScreens::offer_retry(const std::string &message) {
+     Layer &layer = Layer::get();
+     const bool space = message.find("free space") != std::string::npos;
++#if defined(PORTABLEKIT_ANDROID_APP)
++    // Setup asking for the image to be put in the shared folder, or for the access to it.
++    const bool folder = message.find(install::kSharedImageFolder) != std::string::npos;
++#else
++    const bool folder = false;
++#endif
+     int answer = 0;
+     bool first = true;
+     const bool window_open = layer.run(
+@@ -385,12 +381,13 @@ bool SetupScreens::offer_retry(const std::string &message) {
+                 answer = 2;
+                 return false;
+             }
+-            begin_panel("##error", space ? "Not enough free space" : "This file can't be used", kSubtitle, false);
++            begin_panel("##error", space ? "Not enough free space" : folder ? "Disc image needed" : "This file can't be used",
++                        kSubtitle, false);
+             begin_content();
+             ImGui::Dummy({0.0f, font() * 0.5f});
+             paragraph(message);
+             ImGui::Dummy({0.0f, font() * 0.8f});
+-            answer = button_pair("Choose another file", "Quit", first);
++            answer = button_pair(folder ? "Try again" : "Choose another file", "Quit", first);
+             first = false;
+             layer.set_description(std::string(portablekit::game().project_name) + " supports only " + portablekit::game().game_title + ", " +
+                                   portablekit::supported_discs_display() + ", as an unmodified, uncompressed .iso image.");
+diff --git a/packaging/android/AndroidManifest.xml b/packaging/android/AndroidManifest.xml
+index 8978eb5..f481b0c 100644
+--- a/packaging/android/AndroidManifest.xml
++++ b/packaging/android/AndroidManifest.xml
+@@ -16,6 +16,9 @@
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
++    <!-- "All files access": reads the disc image where the player keeps it
++         (/storage/emulated/0/Dissidia) instead of copying it into the app. -->
++    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+ 
+     <application android:label="@string/app_name"
+         android:icon="@mipmap/ic_launcher"
+diff --git a/packaging/android/java/io/github/teamgdb/portablekit/GameActivity.java b/packaging/android/java/io/github/teamgdb/portablekit/GameActivity.java
+index b19ed9e..d9c32b2 100644
+--- a/packaging/android/java/io/github/teamgdb/portablekit/GameActivity.java
++++ b/packaging/android/java/io/github/teamgdb/portablekit/GameActivity.java
+@@ -9,8 +9,10 @@ import android.database.Cursor;
+ import android.graphics.Insets;
+ import android.net.Uri;
+ import android.os.Build;
++import android.os.Environment;
+ import android.os.ParcelFileDescriptor;
+ import android.provider.DocumentsContract;
++import android.provider.Settings;
+ import android.view.DisplayCutout;
+ import android.view.View;
+ import android.view.WindowInsets;
+@@ -35,6 +37,9 @@ import java.util.ArrayList;
+  */
+ public class GameActivity extends SDLActivity {
+     private static final int kPickTree = 0x59414b01;
++    private static final int kStorageAccess = 0x59414b02;
++    private static final Object sStorageLock = new Object();
++    private static boolean sStorageDone;
+     private static final Object sPickLock = new Object();
+     private static boolean sPickDone;
+     private static String sPickResult;
+@@ -137,8 +142,66 @@ public class GameActivity extends SDLActivity {
+         }
+     }
+ 
++    /**
++     * Whether the app may read files by their path anywhere on the shared
++     * storage ("All files access", Android 11 and later). Older Androids
++     * cannot grant it to an app of this target version.
++     */
++    public static boolean hasStorageAccess() {
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager();
++    }
++
++    /**
++     * Sends the player to the system's "All files access" switch for this
++     * app and blocks the game's thread until they come back; whether the
++     * access was granted. Never blocks the UI thread.
++     */
++    public static boolean requestStorageAccess() {
++        if (hasStorageAccess()) return true;
++        if (mSingleton == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
++        synchronized (sStorageLock) {
++            sStorageDone = false;
++        }
++        mSingleton.runOnUiThread(() -> {
++            try {
++                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
++                                           Uri.parse("package:" + mSingleton.getPackageName()));
++                mSingleton.startActivityForResult(intent, kStorageAccess);
++            } catch (Exception first) {
++                try {
++                    mSingleton.startActivityForResult(
++                        new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), kStorageAccess);
++                } catch (Exception second) {
++                    finishStorageRequest();
++                }
++            }
++        });
++        synchronized (sStorageLock) {
++            while (!sStorageDone) {
++                try {
++                    sStorageLock.wait();
++                } catch (InterruptedException e) {
++                    return false;
++                }
++            }
++        }
++        return hasStorageAccess();
++    }
++
++    private static void finishStorageRequest() {
++        synchronized (sStorageLock) {
++            sStorageDone = true;
++            sStorageLock.notifyAll();
++        }
++    }
++
+     @Override
+     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
++        if (requestCode == kStorageAccess) {
++            // The switch has no result of its own: the caller asks again.
++            finishStorageRequest();
++            return;
++        }
+         if (requestCode == kPickTree) {
+             Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
+             finishPick(uri != null ? uri.toString() : null);
+-- 
+2.43.0
+
