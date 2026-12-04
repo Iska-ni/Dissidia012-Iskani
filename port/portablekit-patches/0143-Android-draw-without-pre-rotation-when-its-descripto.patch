@@ -1,0 +1,67 @@
+From f16b89afa8d40921b5dad174ce7b1a9b4d5db58d Mon Sep 17 00:00:00 2001
+From: Dissidia012 port <noreply@example.com>
+Date: Fri, 4 Dec 2026 03:08:34 +0000
+Subject: [PATCH] Android: draw without pre-rotation when its descriptor sets
+ cannot be had
+
+A Mali-G57 (Vulkan 1.1.177) answered VK_ERROR_OUT_OF_POOL_MEMORY to the
+first descriptor set of the pre-rotation helper, on a display turned a
+quarter, so the renderer was unavailable and the game ran headless on a black
+screen. The swapchain is built again with the identity transform then, and
+the display rotates the frame, as for any other app.
+---
+ host/gpu/vulkan_renderer.cpp | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index e32cd71..62d2fa9 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -1219,6 +1219,9 @@ struct VulkanRenderer::Impl {
+         VkFramebuffer rotate_framebuffer{};
+     };
+     std::vector<UprightImage> upright_images;
++    // Set when the pre-rotation's descriptor sets cannot be had on this driver:
++    // the swapchain then keeps the identity transform and the display turns it.
++    bool prerotation_disabled = false;
+     VkExtent2D swapchain_image_extent{};
+     std::int32_t swapchain_quarter_turns{};
+     // The surface transform the swapchain was made for.
+@@ -3872,7 +3875,14 @@ bool VulkanRenderer::Impl::create_swapchain(std::string &error) {
+                                    capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
+     }
+     if (extent.width == 0u || extent.height == 0u) extent = target_extent;
++#if defined(__ANDROID__)
++    const VkSurfaceTransformFlagBitsKHR transform =
++        prerotation_disabled && (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0u
++            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
++            : capabilities.currentTransform;
++#else
+     const VkSurfaceTransformFlagBitsKHR transform = capabilities.currentTransform;
++#endif
+     VkExtent2D image_extent = extent;
+ #if defined(__ANDROID__)
+     // A display turned sideways reports a quarter or half turn. The frame is
+@@ -3957,7 +3967,18 @@ bool VulkanRenderer::Impl::create_swapchain(std::string &error) {
+         swapchain_views.push_back(view);
+     }
+ #if defined(__ANDROID__)
+-    if (swapchain_quarter_turns != 0 && !create_upright_images(error)) return false;
++    if (swapchain_quarter_turns != 0 && !create_upright_images(error)) {
++        if (prerotation_disabled) return false;
++        // Some drivers refuse the helper's descriptor sets (a Mali-G57 answered
++        // VK_ERROR_OUT_OF_POOL_MEMORY to the first). Without pre-rotation the
++        // frame is drawn as for any phone and the display turns it.
++        std::cout << "[render] pre-rotation cannot be set up (" << error << ", " << swapchain_images.size()
++                  << " swapchain images); letting the display rotate the frame instead\n";
++        error.clear();
++        prerotation_disabled = true;
++        destroy_swapchain_views();
++        return create_swapchain(error);
++    }
+ #endif
+     if (ui_render_pass != VK_NULL_HANDLE && !create_ui_framebuffers(error)) return false;
+     swapchain_dirty = false;
+-- 
+2.43.0
+
