@@ -1,0 +1,51 @@
+From 6d0af6e0f0189af393a086baf89be92a1d8a7e04 Mon Sep 17 00:00:00 2001
+From: Dissidia012 port <noreply@example.com>
+Date: Fri, 4 Dec 2026 06:34:19 +0000
+Subject: [PATCH] Android: do not rebuild the swapchain every frame without
+ pre-rotation
+
+With the identity transform on a turned display, every present is
+suboptimal, and check_swapchain() compared the display's transform with the
+swapchain's, so it rebuilt the swapchain each time (65 builds in one log) and
+the frame rate fell. It now compares with the display's transform at the time
+of the build.
+---
+ host/gpu/vulkan_renderer.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index 62d2fa9..ace733d 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -1226,6 +1226,11 @@ struct VulkanRenderer::Impl {
+     std::int32_t swapchain_quarter_turns{};
+     // The surface transform the swapchain was made for.
+     VkSurfaceTransformFlagBitsKHR swapchain_transform{VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR};
++    // What the display's transform was when the swapchain was made. Without
++    // pre-rotation the swapchain is identity while the display is turned, and
++    // Android then calls every present suboptimal: only a change of this is a
++    // reason to rebuild.
++    VkSurfaceTransformFlagBitsKHR swapchain_display_transform{VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR};
+     std::uint32_t swapchain_builds{};
+     VkRenderPass rotate_render_pass{};
+     VkDescriptorSetLayout rotate_set_layout{};
+@@ -2803,7 +2808,7 @@ struct VulkanRenderer::Impl {
+         int width = 0;
+         int height = 0;
+         SDL_GetWindowSizeInPixels(window, &width, &height);
+-        if (capabilities.currentTransform != swapchain_transform ||
++        if (capabilities.currentTransform != swapchain_display_transform ||
+             (width > 0 && height > 0 &&
+              (static_cast<std::uint32_t>(width) != swapchain_extent.width ||
+               static_cast<std::uint32_t>(height) != swapchain_extent.height)))
+@@ -3902,6 +3907,7 @@ bool VulkanRenderer::Impl::create_swapchain(std::string &error) {
+     image_extent = swapchain_quarter_turns % 2 == 1 ? VkExtent2D{extent.height, extent.width} : extent;
+     swapchain_image_extent = image_extent;
+     swapchain_transform = transform;
++    swapchain_display_transform = capabilities.currentTransform;
+     // Once per start and per turn of the phone; a run of these in a player's
+     // log (or logcat) means the swapchain is rebuilt over and over.
+     ++swapchain_builds;
+-- 
+2.43.0
+
